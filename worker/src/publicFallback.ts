@@ -70,3 +70,17 @@ export function publicFallbackProviderPlan(
     },
   ];
 }
+
+/** Keep server credentials scoped to their intended public provider endpoint. */
+export function publicFallbackApiKeys(
+  baseUrl: string | undefined,
+  env: { PUBLIC_FALLBACK_LLM_API_KEY?: string; PUBLIC_FALLBACK_LLM_API_KEY_2?: string; PUBLIC_FALLBACK_GEMINI_API_KEY?: string },
+): string[] {
+  const endpoint = baseUrl?.replace(/\/+$/, '');
+  const keys = endpoint === 'https://generativelanguage.googleapis.com/v1beta/openai'
+    ? [env.PUBLIC_FALLBACK_GEMINI_API_KEY]
+    : endpoint === 'https://ollama.com/v1'
+      ? [env.PUBLIC_FALLBACK_LLM_API_KEY, env.PUBLIC_FALLBACK_LLM_API_KEY_2]
+      : [];
+  return keys.filter((key): key is string => !!key);
+}

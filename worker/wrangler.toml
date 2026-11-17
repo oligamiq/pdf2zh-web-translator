@@ -21,7 +21,7 @@ FIREBASE_PROJECT_ID = "pdf2zh-tr"
 # Or locally via .dev.vars
 PUBLIC_FALLBACK_LLM_ENABLED = "true"
 PUBLIC_FALLBACK_LLM_SOURCE = "openai_compatible"
-PUBLIC_FALLBACK_LLM_BASE_URL = "https://ollama.com/v1"
-PUBLIC_FALLBACK_LLM_MODEL = "gemma4:31b-cloud"
-# PUBLIC_FALLBACK_LLM_API_KEY and PUBLIC_FALLBACK_LLM_API_KEY_2 are Ollama Cloud Worker secrets.
-# They are tried in order, then native siliconflow_free is appended as the final fallback.
+PUBLIC_FALLBACK_LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+PUBLIC_FALLBACK_LLM_MODEL = "gemma-4-31b-it"
+# Set PUBLIC_FALLBACK_GEMINI_API_KEY as a Worker secret before deploying.
+# Old Ollama secrets are never sent to Google; native siliconflow_free remains the final fallback.

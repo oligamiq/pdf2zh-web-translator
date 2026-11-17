@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { createRemoteJWKSet, jwtVerify, createLocalJWKSet } from 'jose'
 import { isRetentionExemptIdentity, isServiceLimitExemptIdentity, retentionDaysForScope, usageLimitsForScope, pdfViewTokenMessage, isExpiredAt } from './retention'
-import { publicFallbackProviderPlan } from './publicFallback'
+import { publicFallbackProviderPlan, publicFallbackApiKeys } from './publicFallback'
 
 function isOpenAICompatibleProvider(providerType: string | null | undefined): boolean {
   return providerType === "openai_compatible" || providerType === "openaicompatible";
@@ -83,6 +83,7 @@ export type Env = {
   PUBLIC_FALLBACK_LLM_MODEL?: string;
   PUBLIC_FALLBACK_LLM_API_KEY?: string;
   PUBLIC_FALLBACK_LLM_API_KEY_2?: string;
+  PUBLIC_FALLBACK_GEMINI_API_KEY?: string;
   SILICONFLOW_API_KEY?: string;
   SMOKE_TOKEN?: string;
 }
@@ -128,10 +129,7 @@ async function decryptApiKey(ciphertextB64: string, ivB64: string, secretB64: st
 async function buildPublicFallbackSnapshots(env: Env, jobId: string): Promise<any[] | null> {
   if (env.PUBLIC_FALLBACK_LLM_ENABLED !== 'true') return null;
 
-  const fallbackKeys = [
-    env.PUBLIC_FALLBACK_LLM_API_KEY,
-    env.PUBLIC_FALLBACK_LLM_API_KEY_2,
-  ].filter((key): key is string => !!key);
+  const fallbackKeys = publicFallbackApiKeys(env.PUBLIC_FALLBACK_LLM_BASE_URL, env);
   const plan = publicFallbackProviderPlan(
     env.PUBLIC_FALLBACK_LLM_SOURCE,
     env.PUBLIC_FALLBACK_LLM_BASE_URL,

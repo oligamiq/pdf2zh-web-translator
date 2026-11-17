@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { publicFallbackConfigError, publicFallbackProviderPlan } = require('../.tmp/public-fallback-test/publicFallback.js');
+const { publicFallbackConfigError, publicFallbackProviderPlan, publicFallbackApiKeys } = require('../.tmp/public-fallback-test/publicFallback.js');
 
 test('siliconflow_free needs no endpoint, model, or API key', () => {
   assert.equal(publicFallbackConfigError('siliconflow_free', undefined, undefined, false), null);
@@ -27,4 +27,14 @@ test('generic OpenAI-compatible primary still requires endpoint, model, and API 
 
 test('missing source is rejected', () => {
   assert.equal(publicFallbackConfigError(undefined, undefined, undefined, false), 'missing_source');
+});
+
+
+test('Gemma endpoint uses only its own Google credential, never legacy Ollama keys', () => {
+  const env = { PUBLIC_FALLBACK_LLM_API_KEY: 'legacy1', PUBLIC_FALLBACK_LLM_API_KEY_2: 'legacy2', PUBLIC_FALLBACK_GEMINI_API_KEY: 'google-key' };
+  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/openai/';
+  assert.deepEqual(publicFallbackApiKeys(endpoint, env), ['google-key']);
+  assert.deepEqual(publicFallbackApiKeys(endpoint, {...env, PUBLIC_FALLBACK_GEMINI_API_KEY: undefined}), []);
+  assert.deepEqual(publicFallbackApiKeys('https://ollama.com/v1', env), ['legacy1', 'legacy2']);
+  assert.deepEqual(publicFallbackApiKeys('https://generativelanguage.googleapis.com.evil.example/v1beta/openai', env), []);
 });
