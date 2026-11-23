@@ -1,3 +1,21 @@
+# CURRENT CORRECTION — Respect the existing gateway project pool (2026-11-24 JST)
+
+USER VERBATIM: 「そのためのプールだろ」
+
+Context: Responding to the assistant proposing an arbitrary fixed 50/50 PDFTR-vs-other-clients reservation from one Google project's Gemini model Free RPD. The user points out that the independently authenticated Google project pool exists precisely to select usable project capacity, rather than carving a static share out of a single key.
+
+ASSISTANT CORRECTION / GENERALIZED ENGINEERING RULE:
+- RETRACT both 70 requests/week and 1,750 requests/week as production recommendations; they were derived from arbitrary half-of-single-project capacity, not the effective capacity of a dynamically populated pool. Do not set these values in PDFTR_FREE_WEEKLY_REQUEST_LIMIT.
+- Design PDFTR's ONE Free-users shared weekly pool from effective aggregate allowed capacity across CONFIRMED independent Google Cloud projects, not from a fixed share of one project. Keep actual provider/model RPM/TPM/RPD, ongoing other-client usage, temporal replenishment, and fairness in the capacity calculation. Duplicate keys from the same project count as one provider quota.
+- An actually quota-exhausted provider key must be removed from eligible selection until permitted retry, without bypassing Google's rate limits. The PDFTR D1 weekly budget is a separate admission-control budget, not a native Google weekly quota.
+- LIVE LIMITATION VERIFIED FROM CURRENT SOURCE AND REMOTE CLOUDFLARE SECRET NAMES: gateway project selection uses choose in src/quota.js, sorts by order among available projects; only ONE GEMINI_API_KEY_* remote project credential is currently configured. Therefore operational cross-project pooling is unavailable today.
+- Authenticated PDFTR's localQuotaExempt bypasses gateway local per-project and per-client RPM/RPD accounting, but actual Google quotas still apply. Provider 429 sets cooldown and returns failure, rather than transparently retrying the same request with another independent project. With more projects, later requests may use another eligible project; same-request reroute on provider 429 is NOT implemented. No uninterrupted failover claims.
+- The user-provided AI Studio MHT (Free project 2026-11-24) gives project/model rates, e.g. Flash Lite 500 RPD, but they cannot be multiplied by ten unless ten independent active Google Cloud projects are verified.
+- Separate two layers: provider-level independent project pool in Gateway, and one budget shared by all PDFTR Free users in PDFTR D1. The pool does not automatically make the weekly budget unnecessary.
+- No production model switch, config, Secrets, schedule, payment or routing changes authorized by this correction.
+
+STATUS: FIXED_STATIC_50_50_RECOMMENDATION_WITHDRAWN; CURRENT_GATEWAY_HAS_ONE_PROJECT_CREDENTIAL; NO_NUMERIC_WEEK_CAP_APPROVED; NO_DEPLOY.
+---
 # CURRENT UPDATE — uploaded Google AI Studio MHTML evidence (2026-11-24 03:03 JST)
 
 This section SUPERSEDES prior claims below that this project's current model Free limits remain invisible. The user supplied a full Chrome MHTML saved from AI Studio Rate Limit page at 2026-11-23 18:03:46 UTC / 2026-11-24 03:03:46 JST.
