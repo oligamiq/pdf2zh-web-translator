@@ -17,12 +17,12 @@ export default defineConfig({
     baseURL: e2eBaseUrl,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    video: process.env.PDFTR_E2E_SYSTEM_CHROME === '1' ? 'off' : 'retain-on-failure',
   },
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      use: { ...devices['Desktop Chrome'], ...(process.env.PDFTR_E2E_SYSTEM_CHROME === '1' ? { channel: 'chrome' as const } : {}) },
     },
   ],
   webServer: {
