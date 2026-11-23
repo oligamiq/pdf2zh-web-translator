@@ -1,3 +1,23 @@
+# CURRENT POOL SIZE DESIGN ASSUMPTION — 10 accounts (2026-11-24 JST)
+
+USER VERBATIM: 「プールは10想定で」
+
+ASSISTANT INTERPRETATION / GENERAL DESIGN:
+- Target architecture is a pool with **10 Google accounts** as operator-supplied credentials, not the single key currently deployed. The user's design size of 10 is a requirement for the calculation; it is NOT an assertion that all ten have already been configured, that all accounts have independent Google Cloud quotas, or that their project ownership/permissions are verified.
+- Compute total potential capacity from the confirmed set of independently quota-metered Google Cloud *projects*, not simply the count of accounts or API keys. Do not multiply a per-project limit for duplicate credentials mapped to the same project. Use only legitimate, authorized project access and normal provider limits; do not change billing or bypass enforced quota.
+- Scenario when **all 10 accounts correspond to 10 independent eligible projects with the exact Free-tier limits in the supplied 2026-11-24 MHTML**, every project has the model, and no other traffic consumes its quota:
+  * Gemini 3 Flash: 20 RPD x 10 = 200/day, theoretical 7-day ceiling 1,400 requests.
+  * Gemini 3.5 Flash Lite: 500 RPD x 10 = 5,000/day, theoretical 7-day ceiling 35,000 requests.
+  * Gemma 4 31B: 14,400 RPD x 10 = 144,000/day, theoretical 7-day ceiling 1,008,000 requests; 16k input TPM per project and past HTTP503 need evaluation.
+- These are **theoretical maxima only** (not a guaranteed or approved PDFTR weekly setting). API provider RPD resets in Pacific time, PDFTR D1 weekly budget resets Monday 00:00 JST, so they are not aligned; RPM, input TPM, unavailable projects, 429, and competing DSH usage reduce actual deliverable capacity.
+- **Explicitly retract the prior assistant arbitrary 50/50 per-service allocation recommendations of 70/week and 1,750/week.** Model PDFTR's one shared Free weekly cap using verified multi-project effective capacity. Count remaining live provider capacity via the gateway, fair-share other clients through actual scheduling/usage, avoid invented fixed 50% reserve.
+- **Distinguish three statuses**: (A) target pool size 10 (confirmed by user); (B) actually configured project credentials now 1 (remote checked); (C) actually independent active provider quota domains still must be verified for all 10.
+- Current gateway project choice can select other projects for later requests when present. When Google rejects a request with 429, gateway records cooldown but **does not reroute that same request**; transparent retry/rotation should not be claimed implemented. A PDFTR D1 global weekly count does not itself solve intra-day/provider rate limits.
+
+RELEASE SCOPE: Numerical weekly cap, model selection, additional keys, secrets, billing, production deploy NOT authorized by this statement. Design based on ten, phase-in on actual verified projects rather than blocking all development on the current single key.
+
+STATUS: TEN_ACCOUNT_DESIGN_ASSUMPTION_CONFIRMED; PRODUCTION_STILL_ONE_KEY; 10x FIGURES_SCENARIOS_ONLY; NO_CAP_APPROVED.
+---
 # CURRENT CORRECTION — Respect the existing gateway project pool (2026-11-24 JST)
 
 USER VERBATIM: 「そのためのプールだろ」
