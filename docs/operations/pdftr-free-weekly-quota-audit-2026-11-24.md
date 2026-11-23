@@ -18,6 +18,25 @@
 - Google API pricing: https://ai.google.dev/gemini-api/docs/pricing — Gemini 3 Flash Preview text Free Tier is free of charge; free input/output may be used to improve Google products. Pricing does not establish project's actual quotas or PDFTR privacy acceptance.
 - Google model deprecations: https://ai.google.dev/gemini-api/docs/deprecations — gemini-3-flash-preview has no shutdown date announced in the referenced document but recommends gemini-3.6-flash as replacement. Model selection needs real Free eligibility, quality and current limits; no switch authorized.
 
+## Previously supplied quota information — recovered from past conversation (2026-11-17)
+
+### User's actual statement (verbatim)
+- 「Gemma 4 31Bの枠が14.4kになってる」
+- Context: the user was looking at Google AI Studio's Free model quota display. It was interpreted in the ongoing exchange as 14,400 requests/day (RPD) for Gemma 4 31B.
+- This is historical firsthand evidence, and MUST NOT be described as 'never provided' in later discussion. It is not proof that the newly registered gateway API key belongs to the same Google Cloud project or that today's entitlement is unchanged.
+
+### Earlier assistant-provided reference values (not fresh measurements or additional user quotes)
+- Gemma 4 31B (gemma-4-31b-it): 30 RPM, 16,000 input TPM, 14,400 RPD. Only the 14.4k part was explicitly user reported; remaining parts were reported by the assistant's then-current research.
+- Gemini 4 Hydrogen: 5 RPM, 250,000 input TPM, 20 RPD (prior assistant research, not a user-provided account quota).
+- Earlier assistant also discussed Gemini 3 Flash / 3.6 Flash as 20 RPD, but there is no user-supplied current project/model-specific evidence. Do not treat this as an authorized production cap.
+- The user discussed 10 Google accounts to estimate possible Hydrogen capacity. That was a planning premise, not proof of 10 distinct Cloud projects/API keys in the current gateway. Current gateway had only ONE GEMINI_API_KEY_* secret when queried.
+
+### Correction to audit approach
+- Before claiming 'the user has not supplied any numbers', search prior user statements, the project's existing experiments and historical checkpoints.
+- Distinguish (A) historical user-observed numbers, (B) historical assistant research, (C) current project's active owner-facing entitlements, and (D) configured software guardrails; do not merge them.
+- Gemma 4 31B does not share quota with the currently configured gemini-3-flash-preview model by assumption. Furthermore, 2026-11-18 historical tests recorded Gemma 4 31B generation HTTP 503 (availability concern); Gemma 4 26B did succeed. High RPD alone is not proof of dependable real PDF translation.
+- Gemma 4 31B theoretical 7-day request ceiling at the historical figure is 100,800 requests before concurrency/TPM/other-consumer constraints. This is NOT a PDFTR budget recommendation or reserved capacity, and not a limit for gemini-3-flash-preview.
+
 ## Technical conclusion (assistant analysis, not user-approved numeric policy)
 Setting an evidence-based weekly numerical limit remains BLOCKED because real Gemini project-specific Free RPM/TPM/RPD figures have not been retrieved. Do not substitute Gateway 30 RPD default, public anecdotes, model discovery or another project's quota. There is only one Google project credential currently; no independently verified larger pool.
 PDFTR's existing weekly D1 counter limits aggregate admitted request attempts but does not enforce individual per-job fairness, daily provider capacity, or TPM. For actual model daily RPD L and a user-approved allocation share f, an illustrative weekly ceiling is 7 * floor(f * L). It is not a real reservation of Google's resources; without current actual quotas and observed non-PDFTR usage do not select L, f or a number.
