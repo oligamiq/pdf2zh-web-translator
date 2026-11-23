@@ -12,6 +12,10 @@ database_id = "6c78dfca-f345-4a66-89a3-5fe72b1bb043"
 binding = "PC_API_VPC"
 service_id = "019f02f0-2940-7b92-9fed-02b6a692f41f"
 remote = true
+[[services]]
+binding = "GEMINI_GATEWAY"
+service = "gemini-worker-gateway"
+
 [vars]
 CORS_ORIGIN = "https://pdftr.pages.dev"
 AUTH_MODE = "firebase" # Set to "firebase" in production
@@ -21,7 +25,8 @@ FIREBASE_PROJECT_ID = "pdf2zh-tr"
 # Or locally via .dev.vars
 PUBLIC_FALLBACK_LLM_ENABLED = "true"
 PUBLIC_FALLBACK_LLM_SOURCE = "openai_compatible"
-PUBLIC_FALLBACK_LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-PUBLIC_FALLBACK_LLM_MODEL = "gemma-4-31b-it"
-# Set PUBLIC_FALLBACK_GEMINI_API_KEY as a Worker secret before deploying.
-# Old Ollama secrets are never sent to Google; native siliconflow_free remains the final fallback.
+PUBLIC_FALLBACK_LLM_BASE_URL = "https://pdftr.oligami.workers.dev/internal/gemini/v1"
+PUBLIC_FALLBACK_LLM_MODEL = "gemini-3-flash-preview"
+# Use separate PDFTR_GEMINI_PROXY_TOKEN and GEMINI_GATEWAY_BEARER Worker Secrets.
+# Google API keys remain ONLY in gemini-worker-gateway; no Ollama keys forwarded.
+# Keep native siliconflow_free as the final fallback.

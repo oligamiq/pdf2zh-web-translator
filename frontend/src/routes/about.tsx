@@ -38,6 +38,7 @@ export default function About() {
       <div class="panel" style="margin-bottom: 24px; padding: 24px;">
         <h2 style="margin-top: 0; color: var(--accent);">外部サービスと注意事項</h2>
         <p>本サービスでは外部のLLM Providerを利用します。利用にあたっては各Providerの利用規約やプライバシーポリシーに同意したものとみなされます。機密情報や個人情報のアップロードはお控えください。</p>
+        <p>APIキー不要の無料翻訳では、Google Gemini APIへPDFから抽出した文章を送信する場合があります。Googleの無料サービス規約に基づき、送信内容や生成結果がGoogleのサービスや機械学習技術の改善に利用される可能性があります。機密情報・個人情報を含むPDFはアップロードしないでください。</p>
       </div>
 
       <div class="panel" style="margin-bottom: 24px; padding: 24px;">

@@ -1,0 +1,49 @@
+type ServiceTarget = { fetch(input: Request): Promise<Response> };
+export type GeminiRelayEnv = {
+  GEMINI_GATEWAY?: ServiceTarget;
+  PDFTR_GEMINI_PROXY_TOKEN?: string;
+  GEMINI_GATEWAY_BEARER?: string;
+};
+
+const targetPath='/internal/gemini/v1/chat/completions';
+const internalEndpoint='https://gemini-gateway.internal/v1/chat/completions';
+
+function sameToken(actual: unknown, expected: string): boolean {
+  if(typeof actual!=='string'||actual.length!==expected.length)return false;
+  let difference=0;
+  for(let i=0;i<actual.length;i++)difference|=actual.charCodeAt(i)^expected.charCodeAt(i);
+  return difference===0;
+}
+
+function err(status: number, code: string): Response {
+  return Response.json({error:{code,message:'Gemini translation gateway unavailable'}},{status,headers:{'Cache-Control':'no-store'}});
+}
+
+/** PC translator -> authenticated PDFTR Worker -> internal Gemini Gateway Worker (SSE passthrough). */
+export async function proxyGeminiChat(request: Request,env: GeminiRelayEnv): Promise<Response> {
+  if(new URL(request.url).pathname!==targetPath)return err(404,'not_found');
+  if(!env.PDFTR_GEMINI_PROXY_TOKEN||!env.GEMINI_GATEWAY_BEARER||!env.GEMINI_GATEWAY)
+    return err(503,'configuration_error');
+  const supplied=request.headers.get('Authorization');
+  if(!sameToken(supplied,'Bearer '+env.PDFTR_GEMINI_PROXY_TOKEN))return err(401,'unauthorized');
+  if(request.method!=='POST')return err(405,'method_not_allowed');
+  if(!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json'))return err(415,'unsupported_media_type');
+  const headers=new Headers({
+    Authorization:'Bearer '+env.GEMINI_GATEWAY_BEARER,
+    'Content-Type':'application/json',
+    Accept:request.headers.get('Accept')==='text/event-stream'?'text/event-stream':'application/json'
+  });
+  try {
+    const outbound=new Request(internalEndpoint,{
+      method:'POST',headers,body:request.body,signal:request.signal,duplex:'half'
+    } as RequestInit & {duplex:'half'});
+    const upstream=await env.GEMINI_GATEWAY.fetch(outbound);
+    const responseHeaders=new Headers({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+    for(const name of ['Content-Type','Retry-After']){
+      const value=upstream.headers.get(name);if(value)responseHeaders.set(name,value);
+    }
+    return new Response(upstream.body,{status:upstream.status,headers:responseHeaders});
+  } catch {
+    return err(502,'gateway_unreachable');
+  }
+}

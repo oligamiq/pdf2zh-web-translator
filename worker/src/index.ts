@@ -2,7 +2,8 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { createRemoteJWKSet, jwtVerify, createLocalJWKSet } from 'jose'
 import { isRetentionExemptIdentity, isServiceLimitExemptIdentity, retentionDaysForScope, usageLimitsForScope, pdfViewTokenMessage, isExpiredAt } from './retention'
-import { publicFallbackProviderPlan, publicFallbackApiKeys } from './publicFallback'
+import { publicFallbackProviderPlan, publicFallbackApiKeys, publicFallbackProviderTuning, publicFallbackRouteReady } from './publicFallback'
+import { proxyGeminiChat } from './geminiRelay'
 
 function isOpenAICompatibleProvider(providerType: string | null | undefined): boolean {
   return providerType === "openai_compatible" || providerType === "openaicompatible";
@@ -84,6 +85,9 @@ export type Env = {
   PUBLIC_FALLBACK_LLM_API_KEY?: string;
   PUBLIC_FALLBACK_LLM_API_KEY_2?: string;
   PUBLIC_FALLBACK_GEMINI_API_KEY?: string;
+  PDFTR_GEMINI_PROXY_TOKEN?: string;
+  GEMINI_GATEWAY_BEARER?: string;
+  GEMINI_GATEWAY?: Fetcher;
   SILICONFLOW_API_KEY?: string;
   SMOKE_TOKEN?: string;
 }
@@ -128,6 +132,7 @@ async function decryptApiKey(ciphertextB64: string, ivB64: string, secretB64: st
 
 async function buildPublicFallbackSnapshots(env: Env, jobId: string): Promise<any[] | null> {
   if (env.PUBLIC_FALLBACK_LLM_ENABLED !== 'true') return null;
+  if (!publicFallbackRouteReady(env.PUBLIC_FALLBACK_LLM_BASE_URL, env)) return null;
 
   const fallbackKeys = publicFallbackApiKeys(env.PUBLIC_FALLBACK_LLM_BASE_URL, env);
   const plan = publicFallbackProviderPlan(
@@ -161,6 +166,7 @@ async function buildPublicFallbackSnapshots(env: Env, jobId: string): Promise<an
       legacyKeyVersion = legacyEnc.keyVersion;
     }
 
+    const gatewayTuning = publicFallbackProviderTuning(provider.baseUrl);
     snapshots.push({
       display_name: provider.displayName,
       provider_type: provider.providerType,
@@ -173,8 +179,8 @@ async function buildPublicFallbackSnapshots(env: Env, jobId: string): Promise<an
       legacy_api_key_iv: legacyIv,
       legacy_api_key_key_version: legacyKeyVersion,
       priority: provider.priority,
-      timeout_seconds: null,
-      reasoning_effort: null,
+      timeout_seconds: gatewayTuning.timeoutSeconds,
+      reasoning_effort: gatewayTuning.reasoningEffort,
     });
   }
   return snapshots;
@@ -377,6 +383,9 @@ app.get('/health/pc-api', async (c) => {
     return c.json({ ok: false, status: 'offline', message: "PC conversion server is not reachable" });
   }
 });
+
+// Authentication is enforced by proxyGeminiChat. Never accept an unauthenticated LLM request.
+app.post('/internal/gemini/v1/chat/completions', (c) => proxyGeminiChat(c.req.raw,c.env));
 
 app.get('/healthz', (c) => {
   return c.json({

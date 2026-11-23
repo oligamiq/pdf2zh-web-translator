@@ -315,6 +315,7 @@ export default function UploadForm(props: { onUploadSuccess?: () => void }) {
 
       <div class="panel upload-card" data-testid="upload-card" style="text-align: left; position: relative; margin-bottom: 24px;">
         <h2 class="upload-title" style="margin-top: 0;">アップロード</h2>
+        <p data-testid="free-tier-google-notice" style="font-size: 0.875rem; color: var(--text-muted);">APIキー不要の無料翻訳では、Google Gemini APIへPDFから抽出した文章を送信する場合があります。Googleの無料サービス規約に基づき、送信内容や生成結果がGoogleのサービスや機械学習技術の改善に利用される可能性があります。機密情報・個人情報を含むPDFはアップロードしないでください。</p>
         {error() && <div style="color: var(--danger); margin-bottom: 16px; white-space: pre-wrap;">{error()}</div>}
 
       {loading() ? (

@@ -1,3 +1,24 @@
+export const GEMINI_PROXY_BASE_URL = 'https://pdftr.oligami.workers.dev/internal/gemini/v1';
+
+/** Stable routing policy only for the protected PDFTR-to-Gemini gateway relay. */
+/** Fail closed before queuing a job if the internal gateway cannot be authenticated. */
+export function publicFallbackRouteReady(
+  baseUrl: string | undefined,
+  env: { PDFTR_GEMINI_PROXY_TOKEN?: string; GEMINI_GATEWAY_BEARER?: string; GEMINI_GATEWAY?: unknown },
+): boolean {
+  if(baseUrl?.replace(/\/+$/, '') !== GEMINI_PROXY_BASE_URL)return true;
+  return !!(env.PDFTR_GEMINI_PROXY_TOKEN && env.GEMINI_GATEWAY_BEARER && env.GEMINI_GATEWAY);
+}
+
+export function publicFallbackProviderTuning(baseUrl: string | undefined): {
+  timeoutSeconds: number | null;
+  reasoningEffort: 'low' | null;
+} {
+  return baseUrl?.replace(/\/+$/, '') === GEMINI_PROXY_BASE_URL
+    ? { timeoutSeconds: 120, reasoningEffort: 'low' }
+    : { timeoutSeconds: null, reasoningEffort: null };
+}
+
 export type PublicFallbackConfigError =
   | "missing_source"
   | "missing_endpoint_or_model"
@@ -48,7 +69,7 @@ export function publicFallbackProviderPlan(
   }
 
   const keyedProviders = Array.from({ length: serverApiKeyCount }, (_, index) => ({
-    displayName: serverApiKeyCount > 1 ? `Public Free Tier ${index + 1}` : "Public Free Tier",
+    displayName: baseUrl?.replace(/\/+$/, '') === GEMINI_PROXY_BASE_URL ? "Gemini Gateway" : (serverApiKeyCount > 1 ? `Public Free Tier ${index + 1}` : "Public Free Tier"),
     providerType: source!,
     baseUrl: baseUrl!,
     model: model!,
@@ -74,10 +95,12 @@ export function publicFallbackProviderPlan(
 /** Keep server credentials scoped to their intended public provider endpoint. */
 export function publicFallbackApiKeys(
   baseUrl: string | undefined,
-  env: { PUBLIC_FALLBACK_LLM_API_KEY?: string; PUBLIC_FALLBACK_LLM_API_KEY_2?: string; PUBLIC_FALLBACK_GEMINI_API_KEY?: string },
+  env: { PUBLIC_FALLBACK_LLM_API_KEY?: string; PUBLIC_FALLBACK_LLM_API_KEY_2?: string; PUBLIC_FALLBACK_GEMINI_API_KEY?: string; PDFTR_GEMINI_PROXY_TOKEN?: string },
 ): string[] {
   const endpoint = baseUrl?.replace(/\/+$/, '');
-  const keys = endpoint === 'https://generativelanguage.googleapis.com/v1beta/openai'
+  const keys = endpoint === GEMINI_PROXY_BASE_URL
+    ? [env.PDFTR_GEMINI_PROXY_TOKEN]
+    : endpoint === 'https://generativelanguage.googleapis.com/v1beta/openai'
     ? [env.PUBLIC_FALLBACK_GEMINI_API_KEY]
     : endpoint === 'https://ollama.com/v1'
       ? [env.PUBLIC_FALLBACK_LLM_API_KEY, env.PUBLIC_FALLBACK_LLM_API_KEY_2]

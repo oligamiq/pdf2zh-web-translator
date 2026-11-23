@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { publicFallbackConfigError, publicFallbackProviderPlan, publicFallbackApiKeys } = require('../.tmp/public-fallback-test/publicFallback.js');
+const { publicFallbackConfigError, publicFallbackProviderPlan, publicFallbackApiKeys, publicFallbackProviderTuning, publicFallbackRouteReady } = require('../.tmp/public-fallback-test/publicFallback.js');
 
 test('siliconflow_free needs no endpoint, model, or API key', () => {
   assert.equal(publicFallbackConfigError('siliconflow_free', undefined, undefined, false), null);
@@ -37,4 +37,38 @@ test('Gemma endpoint uses only its own Google credential, never legacy Ollama ke
   assert.deepEqual(publicFallbackApiKeys(endpoint, {...env, PUBLIC_FALLBACK_GEMINI_API_KEY: undefined}), []);
   assert.deepEqual(publicFallbackApiKeys('https://ollama.com/v1', env), ['legacy1', 'legacy2']);
   assert.deepEqual(publicFallbackApiKeys('https://generativelanguage.googleapis.com.evil.example/v1beta/openai', env), []);
+});
+
+test('PDFTR worker proxy uses its isolated token, never any Google API key or Ollama credential',()=>{
+ const host='https://pdftr.oligami.workers.dev/internal/gemini/v1';
+ const secrets={
+  PDFTR_GEMINI_PROXY_TOKEN:'pdftr-proxy-token',
+  PUBLIC_FALLBACK_LLM_API_KEY:'old-ollama-1',
+  PUBLIC_FALLBACK_LLM_API_KEY_2:'old-ollama-2',
+  PUBLIC_FALLBACK_GEMINI_API_KEY:'direct-google-key'
+ };
+ assert.deepEqual(publicFallbackApiKeys(host,secrets),['pdftr-proxy-token']);
+ assert.deepEqual(publicFallbackApiKeys(host+'/',secrets),['pdftr-proxy-token']);
+ assert.deepEqual(publicFallbackApiKeys('https://pdftr.oligami.workers.dev.evil.example/internal/gemini/v1',secrets),[]);
+ assert.deepEqual(publicFallbackApiKeys(host,{...secrets,PDFTR_GEMINI_PROXY_TOKEN:undefined}),[]);
+ const providers=publicFallbackProviderPlan('openai_compatible',host,'gemini-3-flash-preview',1);
+ assert.deepEqual(providers.map(p=>p.providerType),['openai_compatible','siliconflow_free']);
+ assert.equal(providers[0].serverApiKeyIndex,0);
+ assert.equal(providers[0].displayName,'Gemini Gateway');
+});
+
+
+test('PDFTR gateway uses low reasoning effort and longer timeout to avoid truncated translations',()=>{
+ assert.deepEqual(publicFallbackProviderTuning('https://pdftr.oligami.workers.dev/internal/gemini/v1'),{timeoutSeconds:120,reasoningEffort:'low'});
+ assert.deepEqual(publicFallbackProviderTuning('https://ollama.com/v1'),{timeoutSeconds:null,reasoningEffort:null});
+ assert.deepEqual(publicFallbackProviderTuning('https://generativelanguage.googleapis.com/v1beta/openai'),{timeoutSeconds:null,reasoningEffort:null});
+});
+
+
+test('Gemini relay config requires both tokens and a service binding before public jobs are accepted',()=>{
+ const base='https://pdftr.oligami.workers.dev/internal/gemini/v1';
+ assert.equal(publicFallbackRouteReady(base,{PDFTR_GEMINI_PROXY_TOKEN:'proxy',GEMINI_GATEWAY_BEARER:'gateway',GEMINI_GATEWAY:{fetch(){}}}),true);
+ assert.equal(publicFallbackRouteReady(base,{PDFTR_GEMINI_PROXY_TOKEN:'proxy',GEMINI_GATEWAY:{fetch(){}}}),false);
+ assert.equal(publicFallbackRouteReady(base,{PDFTR_GEMINI_PROXY_TOKEN:'proxy',GEMINI_GATEWAY_BEARER:'gateway'}),false);
+ assert.equal(publicFallbackRouteReady('https://ollama.com/v1',{}),true);
 });
