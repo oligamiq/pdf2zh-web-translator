@@ -1,3 +1,31 @@
+# CURRENT UPDATE — uploaded Google AI Studio MHTML evidence (2026-11-24 03:03 JST)
+
+This section SUPERSEDES prior claims below that this project's current model Free limits remain invisible. The user supplied a full Chrome MHTML saved from AI Studio Rate Limit page at 2026-11-23 18:03:46 UTC / 2026-11-24 03:03:46 JST.
+- Original filename: Rate Limit _ Google AI Studio.mht. The raw archived browser snapshot was inspected locally, not copied to Git or Drive because of account/session privacy.
+- SHA256 of original: afd683d7a32be4ce0e2507b472a40f4ee5e04c66cc84d8d268a2db9df78cafde
+- Snapshot project ID: gen-lang-client-0518395483; project display: Default Gemini Project; tier: 無料枠 (Free). The visible login label shares the gateway key alias but an API-key-to-project association is not independently verified through Google's backend.
+- Table heading: モデルごとの最大使用量（上限 過去 28 日間 との比較）. Values BEFORE / are peak usage over the last 28 days, NOT current day remaining; values AFTER / are project/model Free limits.
+- Model rows relevant to PDFTR (actual / means peak 28-day comparison):
+  - Gemini 3 Flash (gemini-3-flash-preview; CURRENT staged PDFTR): RPM 3/5, input TPM 63/250,000, RPD 6/20.
+  - Gemini 3.8 Flash: RPM 2/5, TPM 6/250,000, RPD 3/20.
+  - Gemini 3.6 Flash: RPM 1/5, TPM 6/250,000, RPD 2/20.
+  - Gemini 3.1 Flash Lite (gemini-3.1-flash-lite): RPM 2/15, TPM 6/250,000, RPD 2/500.
+  - Gemini 3.5 Flash Lite (gemini-3.5-flash-lite): RPM 2/15, TPM 6/250,000, RPD 2/500.
+  - Gemma 4 26B: RPM 1/30, TPM 5/16,000, RPD 2/14,400.
+  - Gemma 4 31B: RPM 1/30, TPM 5/16,000, RPD 2/14,400.
+  - Gemini 4 Hydrogen: RPM 0/5, TPM 0/250,000, RPD 0/20.
+- Official model IDs from https://ai.google.dev/gemini-api/docs/models, and provider RPM/TPM/RPD application, project-level accounting, Pacific-midnight RPD reset from https://ai.google.dev/gemini-api/docs/rate-limits.
+- Current-source math (unreserved theoretical weekly maximum): 20 RPD -> 140 requests/week; 500 RPD -> 3,500/week; 14,400 RPD -> 100,800/week. These maxima presume seven full days, no competing traffic, no hit on RPM/TPM, no provider issues, and must not be sold as guaranteed capacity.
+- Recommended POLICY CANDIDATES, ASSISTANT DERIVATION NOT USER-APPROVED:
+  - NO model change: preserve current Gemini 3 Flash and reserve HALF the day capacity for other gateway clients: PDFTR up to 10/day and 70/week; cannot serve many long PDFs.
+  - PREFERRED IF QUALITY CHECK PASSES: choose existing Free-tier Gemini 3.5 Flash Lite (or 3.1 Flash Lite, same shown limits), then 250/day plus 1,750/week for PDFTR, reserving other 250/day for DSH and other clients; 15 RPM and 250k input TPM also apply. A weekly D1 cap alone cannot enforce 250/day: separate per-day burst guard is required before public cutover, and actual PDF translation needs model acceptance testing.
+  - Gemma 4 26B/31B theoretical volume much higher, but input TPM 16k and historical Gemma 4 31B HTTP 503 live trial undermine choosing solely by headline RPD. Test reliability/translation quality and actual token sizes before an alternative model choice.
+- Historical PDFTR D1 request distribution (91 jobs; 26 jobs >50 requests, 15 >100, 6 >250) makes per-job fairness necessary; no per-job numerical cap is approved yet.
+- No Cloudflare Worker secrets, model config, billing, quota env vars or production translation routing were altered as part of this MHT inspection. The numeric policy above is a RECOMMENDATION, not enacted settings.
+
+STATUS NOW: SOURCE QUOTAS VERIFIED FROM USER-SUPPLIED CURRENT MHT; POLICY RECOMMENDATIONS 70/WEEK ON EXISTING MODEL OR 1750/WEEK CONDITIONAL ON FLASH-LITE MIGRATION, BOTH REQUIRE DAILY GUARD; NOT DEPLOYED.
+---
+
 # PDFTR shared Free Gemini weekly capacity audit (2026-11-24 JST)
 
 ## User request and agreed scope
