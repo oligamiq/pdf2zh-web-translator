@@ -38,3 +38,17 @@ Site now includes Google Free AI data-use disclosure on upload and both About pa
 4. Compare current production remote PDFTR config and prepare safe rollback. Deploy only after preflight and positive smoke. Do not overwrite existing personal provider settings.
 
 CURRENT STATUS: IMPLEMENTED_AND_LOCAL_SMOKE_PASS; PRODUCTION_PDFTR_UNCHANGED; FULL_PDF_E2E_NOT_TESTED; FREE_QUOTA_AND_FRONTEND_BUILD_RELEASE_GATES_PENDING.
+
+## PDFTR special trusted-client quota policy — 2026-11-23 update
+
+USER VERBATIM: 「利用枠の問題を解決しようか。と言っても、pdftrのサーバからのアクセスを特別扱いするだけだけど」
+
+ASSISTANT INTERPRETATION (separate from quote): Only the dedicated, authenticated PDFTR server receives a special policy removing the Gemini gateway's self-imposed per-client and per-project RPM/RPD counters, keeping ordinary DSH counters unaffected. The gateway still permits at most 2 concurrent PDFTR requests and honors Google upstream 429 with shared cooldown; no automatic 429 cross-project rotation. It does NOT increase Google project's actual rate limits. The current synthetic D1 results still demonstrate that a real large PDF could exceed Google Free limits.
+
+IMPLEMENTED in central Gemini gateway branch feat/cloudflare-free-gateway, commit 8feec32e62247b6306ce961c207a9556b3de0da2: GATEWAY_CLIENT_SHA256_PDFTR activates a trusted app-pdftr client role, only with the correct PDFTR-specific Bearer SHA256 hash, not by a caller-supplied ID/header. The Durable Object skips local request counters for that client only; other clients and shared upstream cooldown remain limited. Full gateway node --test --test-concurrency=1 tests/*.test.js verified 49/49 PASS, code checks and Wrangler dry-run PASS. A workerd test issued 35 PDFTR requests while the mock project's normal per-day cap was just 2; then 2 DSH requests succeeded and its third returned 429. A separate test confirmed genuine upstream 429 remains in effect for both clients.
+
+OWNER-ONLY SECRETS PREPARED LOCALLY: ~/.config/pdftr/gemini-gateway-bridge.json mode0600 on oligami-xubuntu holds a NEW dedicated gateway Bearer and separate PDFTR PC relay token; never echo or commit these. No old Google API keys or DSH Bearer were copied. To activate, install only SHA256 of gateway_bearer as Cloudflare Gemini Gateway Secret GATEWAY_CLIENT_SHA256_PDFTR, deploy special gateway code preserving all-traffic Access and workers.dev, and then configure PDFTR Worker GEMINI_GATEWAY_BEARER with the original dedicated gateway Bearer and PDFTR_GEMINI_PROXY_TOKEN with its separate PC relay token. The PDFTR frontend/Worker remains on a staged release branch and must pass its own full-PDF acceptance gate before public deployment.
+
+DEPLOYMENT BLOCKER: Cloudflare API returned 10429 rate limit on secret-list preflight and again rejected wrangler secret put GATEWAY_CLIENT_SHA256_PDFTR (exit 1). The account is currently rate-limited; NO VERIFIED REMOTE ACTIVATION of the PDFTR privilege or newly generated Bearer. Do not claim it is active or that credentials were uploaded; the public site remains unchanged. Do not repeatedly poll or circumvent Cloudflare API throttling.
+
+NEXT WHEN API RECOVERS: Controlled hash-only Secret registration; Cloudflare deployed Worker version readback; verify public anonymous Access 403; verify dedicated PDFTR Bearer and DSH ordinary quota independently; then configure PDFTR per-app relay credentials, resolve remaining frontend Vinxi/full PDF E2E gates.
