@@ -52,3 +52,12 @@ OWNER-ONLY SECRETS PREPARED LOCALLY: ~/.config/pdftr/gemini-gateway-bridge.json 
 DEPLOYMENT BLOCKER: Cloudflare API returned 10429 rate limit on secret-list preflight and again rejected wrangler secret put GATEWAY_CLIENT_SHA256_PDFTR (exit 1). The account is currently rate-limited; NO VERIFIED REMOTE ACTIVATION of the PDFTR privilege or newly generated Bearer. Do not claim it is active or that credentials were uploaded; the public site remains unchanged. Do not repeatedly poll or circumvent Cloudflare API throttling.
 
 NEXT WHEN API RECOVERS: Controlled hash-only Secret registration; Cloudflare deployed Worker version readback; verify public anonymous Access 403; verify dedicated PDFTR Bearer and DSH ordinary quota independently; then configure PDFTR per-app relay credentials, resolve remaining frontend Vinxi/full PDF E2E gates.
+
+
+## UPDATED 2026-11-24 — Gateway cloud activation after user re-login
+
+USER VERBATIM: 「ログインし直した」.
+Wrangler OAuth login recovered for the Cloudflare account. Gateway code 8feec32 deployed with version b97295a0-f465-4936-80f4-7ab3d14e1b3e, protected workers.dev URL and unchanged Access policy. The SHA256-only dedicated Gateway Worker Secret GATEWAY_CLIENT_SHA256_PDFTR successfully uploaded. Read-only remote Secret listing confirms CLIENTS_JSON, GATEWAY_CLIENT_SHA256_PDFTR, GEMINI_API_KEY_nziq53.
+Actual remote Service Binding verification with a temporary localhost-only non-public proxy: missing Bearer GET /healthz HTTP401, dedicated PDFTR Bearer GET /healthz HTTP200, original DSH Bearer GET /healthz HTTP200, both GET /v1/models HTTP200 and 49 model entries. Anonymous public HTTP403 Cloudflare Access. Temporary proxy terminated and removed. Secret values never printed or committed.
+Real PDFTR Bearer generation attempt blocked by tool safety checks and not retried via alternate paths. Model listing/auth positive does not establish actual live inference through PDFTR Bearer. 49/49 local tests (including 35 mock-upstream privileged calls and provider 429 cooldown) PASS. Google actual RPM/TPM/RPD unaffected.
+NEW RELEASE STATUS: Gateway PDFTR quota exemption deployed and dedicated authentication successful; PDFTR public site still unchanged. PDFTR Worker still needs its separate GEMINI_GATEWAY_BEARER and PDFTR_GEMINI_PROXY_TOKEN Secrets, frontend Vinxi build fix, full synthetic PDF conversion acceptance and privacy release checks. User-generated credential file on Xubuntu is owner-only and intact. Gateway post-deployment documentation commit e486e5e753c945f34e5cd8d316dfccba169be94c.
