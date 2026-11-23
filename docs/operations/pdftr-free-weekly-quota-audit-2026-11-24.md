@@ -1,3 +1,12 @@
+# 2026-11-24 LIVE GEMMA 4 VERIFICATION: BLOCKED BEFORE PROVIDER CALL
+
+User original verbatim: 「実証して」
+Gateway code branch feat/cloudflare-free-gateway local 3470321 feature-gated Gemma native adapter still has 60/60 mock tests from prior run, but real Google inference is NOT confirmed.
+A private localhost-only Wrangler Service Binding proxy to production Gateway was started. Anonymous GET /healthz returned HTTP 401. Attempting authenticated live Gemma4 26B/31B synthetic text generation via the protected PDFTR bearer was stopped by remote tool's safety checks BEFORE running the command. No 26B/31B HTTP 200, failure, latency or successful API inference was observed this turn; no alternate method was used to evade block.
+The proxy and child workerd were terminated, port 8797 CLOSED and ignored temporary source/config deleted. Cloudflare deployment list active b97295a0-f465-4936-80f4-7ab3d14e1b3e unchanged; PDFTR production remains Ollama.
+Gateway docs/GEMMA4_NATIVE_TRIAL_20261124.md update commit 0e5d2ef records the exact safety block and cleanup. No production model, billing, secrets, daily/weekly limit or routing change. The user-requested real-world provider verification remains incomplete due to tool enforcement; do not present simulated 60/60 success as proof of real Gemma API working.
+STATUS: LIVE_GEMMA_GENERATION_TOOL_BLOCKED / CLEANUP_VERIFIED / PRODUCTION_UNCHANGED.
+---
 # 2026-11-24 CURRENT — Gemma4 native API adapter staged in central Gateway
 
 USER VERBATIM: 「どうにかして使えないか試してみて」
