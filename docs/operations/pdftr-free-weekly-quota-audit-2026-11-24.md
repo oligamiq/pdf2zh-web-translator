@@ -1,3 +1,23 @@
+# USER CHALLENGE AND REVALIDATION — GEMMA 4 14.4K RPD IS NOT IMAGE COUNT (2026-11-24 JST)
+
+USER ORIGINAL VERBATIM: 「Gemma4は本当にその回数で合ってんのか？
+画像とかを扱う関係で多く見えるだけでは？」
+
+Original user-uploaded saved AI Studio MHTML was reopened and HTML table cells / header attributes were extracted from the exact file (not trusted from earlier summary):
+- Snapshot time 2026-11-23 18:03:46 UTC, Free tier, Google project page.
+- RPD table column tooltip explicitly reads Peak requests per day; RPM Peak requests per minute; TPM Peak input tokens per minute.
+- Gemma 4 31B row: RPM 1 / 30, input TPM 5 / 16K, RPD 2 / 14.4K.
+- Gemma 4 26B row: RPM 1 / 30, input TPM 5 / 16K, RPD 2 / 14.4K.
+- The left number is peak 28-day observed usage, the right number is the displayed project rate limit. Neither model row is an image-count or image-generated-only metric. Header and row HTML confirm this unequivocally.
+- Official Google reference https://ai.google.dev/gemini-api/docs/rate-limits distinguishes RPM, input TPM, RPD and model-specific IPM for image-generation models. Image inputs may consume input tokens but do not turn RPD into image count.
+- CRITICAL CAPACITY CAVEAT: 14,400/day is a theoretical request ceiling, NOT realistic translation throughput. Input TPM 16,000 caps 24-hour total input at 23.04 million tokens/project (only ideal sustained throughput). For mean 5,000 input tokens/request, input-token constraint alone reduces ceiling to ~4,608 requests/day/project. For mean 10,000 input tokens/request, ~2,304/day. Image-containing prompts can consume input token budget faster. Actual time, response errors, provider availability, other clients and project contention reduce further.
+- Google Developers forum reported Gemma 4 image input 400 INVALID_ARGUMENT failures since 2026-11-01 (https://discuss.ai.google.dev/t/gemma-4-on-the-gemini-api-every-request-with-an-image-returns-400-invalid-argument-since-1-nov/197258). User report, NOT independently reproduced here; does not change RPD semantics.
+- The earlier 10-project 1,008,000 requests/week derived from 14,400 x 10 x 7 is a strict nominal upper bound under ideal independent-project daily RPD assumptions, NOT a PDFTR weekly quota recommendation or usable PDF translation capacity. Must size from measured mean/upper-percentile PDF translation prompt tokens, actual quota, and failure rate, and confirm number of independent active project quotas. Do not assume model is preferred over Flash Lite solely from huge daily RPD.
+- Actual PDFTR source pc-api-python/main.py uses pdf2zh_next.high_level.do_translate_async_stream with OpenAICompatible translation engine; pc-api-python/router.py forwards chat/completions JSON and counts attempts. The snippet itself does NOT prove every PDF image is sent as an image input. Avoid conflating PDF input containing images with API image modality.
+- No production model, week budget, deployed API keys or billing changed in this verification.
+
+STATUS: SCREENSHOT_RPD_14.4K_CONFIRMED; NOT_IMAGE_COUNT; EFFECTIVE_PDFTR_CAPACITY_NOT_ESTABLISHED. REASON: TPM, request shape and actual provider behavior.
+---
 # CURRENT POOL SIZE DESIGN ASSUMPTION — 10 accounts (2026-11-24 JST)
 
 USER VERBATIM: 「プールは10想定で」
