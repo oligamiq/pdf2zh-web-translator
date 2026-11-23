@@ -1,3 +1,27 @@
+# GEMMA 4 API USABILITY INVESTIGATION — OFFICIAL ACCESS DOES NOT PROVE WORKING PDFTR ROUTE (2026-11-24 JST)
+
+USER ORIGINAL VERBATIM: 「異様に多くて変なの。API呼び出しでまともに使えるんだっけ？」
+
+CONFIRMED CURRENT SOURCE: Original uploaded MHT still shows Gemma 4 31B RPM 1/30, input TPM 5/16K, RPD 2/14.4K; 14,400 RPD is a displayed daily API requests limit (not image count), not observed successes. Two past requests in peak day is far below evidence needed for 14,400 successful daily completions.
+GOOGLE OFFICIAL: https://ai.google.dev/gemma/docs/core/gemma_on_gemini_api?hl=ja explicitly supports gemma-4-31b-it and gemma-4-26b-a4b-it through the native Gemini API generateContent endpoint, with API key and text examples. https://ai.google.dev/gemini-api/docs/pricing lists Gemma 4 Free Tier input/output free of charge, paid model tier unavailable. Official support proves API interface exists, NOT reliability/availability/production service quality.
+INDEPENDENT FAILURE REPORTS (NOT GUARANTEED UNIVERSAL):
+- https://discuss.ai.google.dev/t/constant-500s-with-gemma/142215 reported Gemma4 31B generate API HTTP500 within quota, and later direct REST HTTP503/500 tests.
+- https://discuss.ai.google.dev/t/gemma-4-on-the-gemini-api-every-request-with-an-image-returns-400-invalid-argument-since-1-nov/197258 (Nov 2026) described both Gemma4 image prompts returning HTTP400 but text-only continuing; user reports, not newly reproduced here.
+- https://github.com/openclaw/openclaw/issues/68984 documents April 2026 incompatibility of Gemma4 with Google's OpenAI-compatible chat completions route, while native generateContent did work in that report. The GitHub issue is closed, and more recent compatible API behavior MAY have changed; do not claim definitive current lack of OpenAI support without fresh positive/negative probe.
+- https://github.com/google-deepmind/gemma/issues/622 documents repeat-token collapse in long/structured generation, predominantly local runners; not sufficient proof of Google's current hosted inference behavior.
+- Project's OWN previous 2026-11-18 tests: Gemma4 31B HTTP503, Gemma4 26B generation success; historic test results, sample count/format and latest uptime unknown.
+
+CRITICAL CONFIRMED PDFTR GATEWAY INTEGRATION MISMATCH TO TEST:
+- Real gateway code path: /mnt/hdd/projects/gemini-worker-gateway/src/handler.js line6 hardcodes UPSTREAM=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions. It forwards the body unchanged as OpenAI Chat Completions.
+- Gateway source src/model-discovery.js filters Google native models list for supportedGenerationMethods=generateContent. That does not prove those models support OpenAI compatibility.
+- PDFTR backend pc-api-python/main.py uses an OpenAICompatible translation engine and expects OpenAI-like response/stream format.
+- Consequently Gemma4 with the existing gateway is UNTESTED and could fail because Google's native Gemma4 endpoint is supported but the OpenAI shim may not be. A confirmed native-to-OpenAI adapter would be needed IF current OpenAI API endpoint fails; do not change infrastructure on this research task.
+- Actual direct Gemma generation through the current protected PDFTR gateway WAS NOT performed this turn; prior attempt during gateway setup was blocked by tooling safety restrictions, do not bypass. No runtime success-rate or percentile latency proof. No billing/model/Secrets/deploy changed.
+
+RELEASE CONCLUSION: Do not count Gemma4 14.4K nominal RPD into a guaranteed PDFTR Free weekly pool. Mark Gemma4 31B as experimental fallback only until authorized native and chat-compatibility text-only calls, bounded repeated translations, p95 latency, 429/500/503 failure rates, TPM, and output-quality acceptance pass. Gemma4 26B is a more plausible candidate because a prior native generation succeeded, but still needs same integration proof. Prefer an actually tested supported low-quota Flash Lite model for production if reliability is higher; do not silently switch without owner decision.
+
+STATUS: OFFICIAL_GEMMA4_API_EXISTS; PRODUCTION_PDFTR_COMPATIBILITY_UNVERIFIED; HIGH_RPD_NOT_APPROVED_AS_REAL_CAPACITY.
+---
 # USER CHALLENGE AND REVALIDATION — GEMMA 4 14.4K RPD IS NOT IMAGE COUNT (2026-11-24 JST)
 
 USER ORIGINAL VERBATIM: 「Gemma4は本当にその回数で合ってんのか？
