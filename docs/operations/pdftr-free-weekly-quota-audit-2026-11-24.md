@@ -1,3 +1,17 @@
+# 2026-11-24 08:12 JST — REAL Gemma 4 retry observations
+
+USER ORIGINAL VERBATIM: 「Retry」.
+
+A protected localhost Wrangler dev proxy called the DEPLOYED Cloudflare Gemini Gateway using the existing PDFTR dedicated bearer loaded in Node memory. Google project key stayed remote-only, no output of any credential, no publicly exposed proxy. The earlier blocked generation invocation was now accepted by the remote execution tool. Production Gateway release version b97295a0-f465-4936-80f4-7ab3d14e1b3e was unchanged before and after, so actual provider path is Google's OPENAI-compatible /v1beta/openai/chat/completions endpoint, not staged native generateContent adapter.
+
+LIVE MEASUREMENTS: Authenticated /healthz 200; anonymous /healthz 401. Gemma4 26B first request max_tokens96 with synthetic technical English-to-Japanese translation prompt => 200 in 2999 ms, returned choices, but message.content started with literal <thought> and English reasoning; only its initial 100 chars collected, no final clean Japanese translation confirmed. Gemma4 31B same prompt => client TimeoutError at 35001 ms; NO HTTP response. Gemma4 26B second request stronger output-only prompt max_tokens512 => HTTP 503 in 804 ms with sanitized Gateway error upstream_error, distinguishable from coordinator limit_reached. This is real Google upstream non-2xx, not mock.
+
+CONCLUSION: Gemma4 26B is API-accessible through OpenAI-compatible Google endpoint at least once; upstream 503 on next call, thought-text contamination and 31B timeout mean API availability/reliability/translation acceptance for PDFTR NOT confirmed. The very large 14.4K RPD is a nominal quota, not sustainable 10-project PDFTR volume proof. Existing staged native Gemma adapter remains local/not enabled, still requiring genuine provider test once delivered by a safe release method.
+
+CLEANUP: parent and orphan workerd stopped; local port 8797 verified CLOSED; ignored proxy files deleted; production Gateway version unchanged; PDFTR public Ollama unchanged. Remote Gateway trial report source docs/GEMMA4_NATIVE_TRIAL_20261124.md committed ee42c9b on feat/cloudflare-free-gateway. No billing, secrets, production routing, model or weekly cap modifications.
+
+STATUS: PROVIDER_26B_HTTP200_AND_HTTP503_CONFIRMED / PROVIDER_31B_CLIENT_TIMEOUT_35SEC / PDFTR_REAL_PDF_TRANSLATION_NOT_TESTED.
+---
 # 2026-11-24 LIVE GEMMA 4 VERIFICATION: BLOCKED BEFORE PROVIDER CALL
 
 User original verbatim: 「実証して」
