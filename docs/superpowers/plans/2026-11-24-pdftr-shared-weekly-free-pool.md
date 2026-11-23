@@ -21,3 +21,14 @@ Files: worker/src/index.ts, worker/tests/weeklyFreeBudget.test.cjs, worker/READM
 - RED: read-only remaining and reset timing, total across Free callers, no independent per-account week; malformed budget fail closed.
 - GREEN: expose shared state on GET /limits without breaking daily fields (only when valid config); document migrations/config/rollback.
 - Run complete worker npm test and Wrangler dry-run without deployment; check git diff --check, no secrets, commit and checkpoint.
+
+## Execution evidence (2026-11-24, oligami-xubuntu)
+- Previous baseline: `cd worker && npm test` exit 0 before changes.
+- RED: `npm run test:weekly-free` failed when the module did not exist; relay cap cases initially failed 3 assertions; /limits shared-pool shape initially failed 1 assertion.
+- GREEN: `npm run test:weekly-free` 5/5; `npm run test:gemini-relay` 8/8; full `cd worker && npm test` exit 0 with retention 6/6, publicFallback 8/8, weeklyFree 5/5, geminiRelay 8/8 (27/27 tests).
+- Real concurrent SQLite check, using migration 0017 and conditional single-statement UPSERT with 72 parallel threads and cap 7: admitted 7, rejected 65, stored count 7. No oversubscription.
+- `cd worker && npm run build` Wrangler 4.105.0 dry-run exit 0, upload 205.32KiB / gzip 43.98KiB; no cloud deploy performed.
+- `git diff --cached --check` passed before commit. Feature commit `033b4d82e4d29d087239c439c3cd2e8f7d339e96`.
+- Source branch `pdftr/gemini-gateway-20261123`, no uncommitted files at commit verification.
+- NOT DONE: production migration, numeric weekly cap/secret setup, PDFTR production deployment, real synthetic PDF E2E and privacy/cost release gates. Gateway unchanged. No Google weekly capacity is reserved.
+- Review: author self-reviewed the atomic SQL, week boundary, auth path, fail-closed behavior and limits response. Independent subagent review not conducted.
