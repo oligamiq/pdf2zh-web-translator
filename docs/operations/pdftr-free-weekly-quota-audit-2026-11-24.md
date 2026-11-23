@@ -1,3 +1,19 @@
+# 2026-11-24 CURRENT — Gemma4 native API adapter staged in central Gateway
+
+USER VERBATIM: 「どうにかして使えないか試してみて」
+
+IMPLEMENTED AND STAGED IN GATEWAY, NOT PDFTR PRODUCTION:
+- Gateway repo /mnt/hdd/projects/gemini-worker-gateway, branch feat/cloudflare-free-gateway, commit 3470321349a9caac001ba11d3674803ff3f0a5bd.
+- When GEMMA_NATIVE_ENABLED is explicitly set to true, gemma-4-31b-it and gemma-4-26b-a4b-it requests use native Google generateContent or streamGenerateContent?alt=sse. Responses are adapted into OpenAI Chat Completions JSON or OpenAI SSE to preserve PDFTR's OpenAICompatible client.
+- System/user/assistant text mapping, generation configuration, token usage, finish reasons, filtering of thought parts, optional stream usage, arbitrary SSE split and invalid response rejection tested. Unsupported tools/images are refused rather than sent unsafely. Existing Gemini models retain the existing OpenAI compatible route; default flag unset ensures no deployed Gateway behavior change.
+- TDD tests intentionally failed before code and passed after fixes for native route, feature toggle, network CRLF SSE split, thought-only output and stream usage. Full Gateway npm test 60/60 passed, npm run check passed, Wrangler deploy --dry-run succeeded. Workerd/Miniflare native Gemini route simulations ran on real Worker runtime with mocked Google data.
+- NO real Google Gemma4 generation performed this turn; the sole real provider API key is a non-readable Cloudflare Secret and earlier attempt to generate with dedicated PDFTR bearer was safety-blocked. Never bypass a blocked tool check or retrieve/expose keys. A protected authorized live validation path is still required for 26B and 31B, and actual PDF synthetic translation E2E remains pending.
+- This is a local branch code capability, NOT a deployed production feature, NOT proof of Gemma4 service reliability, and NOT authorization to treat 14,400 RPD as PDFTR's achievable throughput.
+- Original gateway project evidence: /mnt/hdd/projects/gemini-worker-gateway/docs/GEMMA4_NATIVE_TRIAL_20261124.md.
+- No paid billing, PDFTR production routing, weekly Free numeric cap, Google project pool count, remote Secrets or deployments were changed.
+
+STATUS: GATEWAY_NATIVE_GEMMA_STAGED_LOCALLY_AND_TESTED_60_OF_60; LIVE_GEMMA_API_NOT_VERIFIED; PDFTR_RELEASE_STILL_BLOCKED.
+---
 # GEMMA 4 API USABILITY INVESTIGATION — OFFICIAL ACCESS DOES NOT PROVE WORKING PDFTR ROUTE (2026-11-24 JST)
 
 USER ORIGINAL VERBATIM: 「異様に多くて変なの。API呼び出しでまともに使えるんだっけ？」
