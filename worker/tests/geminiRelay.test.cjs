@@ -5,7 +5,20 @@ const {proxyGeminiChat} = require('../.tmp/gemini-relay-test/geminiRelay.js');
 const url='https://pdftr.oligami.workers.dev/internal/gemini/v1/chat/completions';
 const body=JSON.stringify({model:'gemini-3-flash-preview',messages:[{role:'user',content:'Translate text'}],stream:true});
 const makeRequest=(token='pdftr-proxy-secret')=>new Request(url,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Accept':'text/event-stream','X-Irrelevant':'do-not-forward'},body});
-const env=(overrides={})=>({PDFTR_GEMINI_PROXY_TOKEN:'pdftr-proxy-secret',GEMINI_GATEWAY_BEARER:'gateway-client-secret',...overrides});
+const weeklyDb=()=>{
+ const rows=new Map();
+ return {rows,prepare(sql){return {bind(...args){return {
+  async run(){if(!sql.includes('ON CONFLICT'))throw Error('unexpected SQL');
+   const [week,limit]=args,used=rows.get(week)||0;
+   if(used>=limit)return {meta:{changes:0}};
+   rows.set(week,used+1);return {meta:{changes:1}};},
+  async first(){return {used:rows.get(args[0])||0};}
+ };}};}};
+};
+const env=(overrides={})=>({
+ PDFTR_GEMINI_PROXY_TOKEN:'pdftr-proxy-secret',GEMINI_GATEWAY_BEARER:'gateway-client-secret',
+ PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'10',DB:weeklyDb(),...overrides
+});
 
 test('requires a configured proxy secret and does not call gateway on bad authorization',async()=>{
  let called=0;const binding={fetch:async()=>{called++;return Response.json({})}};
@@ -45,4 +58,38 @@ test('rejects unsupported method and media type; preserves 429 retry-after witho
 test('does not expose upstream failure information on transport errors',async()=>{
  const r=await proxyGeminiChat(makeRequest(),env({GEMINI_GATEWAY:{fetch:async()=>{throw Error('secret leak')} }}));
  assert.equal(r.status,502);assert.doesNotMatch(await r.text(),/secret leak/);
+});
+
+test('shared Free weekly budget rejects a second valid Gemini request after cap',async()=>{
+ let calls=0;
+ const e=env({PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'1',GEMINI_GATEWAY:{fetch:async()=>{calls++;return Response.json({ok:true})}}});
+ assert.equal((await proxyGeminiChat(makeRequest(),e)).status,200);
+ const over=await proxyGeminiChat(makeRequest(),e);
+ assert.equal(over.status,429);
+ assert.equal(over.headers.has('Retry-After'),true);
+ assert.equal(calls,1);
+ assert.deepEqual([...e.DB.rows.values()],[1]);
+});
+
+test('unauthorized, wrong method/media and misconfiguration cannot consume or bypass Free quota',async()=>{
+ let calls=0;
+ const e=env({PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'1',GEMINI_GATEWAY:{fetch:async()=>{calls++;return Response.json({ok:true})}}});
+ assert.equal((await proxyGeminiChat(makeRequest('invalid'),e)).status,401);
+ assert.equal((await proxyGeminiChat(new Request(url,{method:'GET',headers:{Authorization:'Bearer pdftr-proxy-secret'}}),e)).status,405);
+ assert.equal((await proxyGeminiChat(new Request(url,{method:'POST',headers:{Authorization:'Bearer pdftr-proxy-secret','Content-Type':'text/plain'},body:'hi'}),e)).status,415);
+ assert.equal(e.DB.rows.size,0);
+ assert.equal((await proxyGeminiChat(makeRequest(),e)).status,200);
+ assert.equal(calls,1);
+ assert.equal((await proxyGeminiChat(makeRequest(),env({PDFTR_FREE_WEEKLY_REQUEST_LIMIT:undefined,GEMINI_GATEWAY:e.GEMINI_GATEWAY}))).status,503);
+ assert.equal((await proxyGeminiChat(makeRequest(),env({DB:undefined,GEMINI_GATEWAY:e.GEMINI_GATEWAY}))).status,503);
+ assert.equal(calls,1);
+});
+
+test('admitted provider errors still consume a weekly shared attempt; cannot retry past cap',async()=>{
+ let calls=0;
+ const e=env({PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'1',GEMINI_GATEWAY:{fetch:async()=>{calls++;return Response.json({error:'upstream'},{status:429})}}});
+ assert.equal((await proxyGeminiChat(makeRequest(),e)).status,429);
+ const second=await proxyGeminiChat(makeRequest(),e);
+ assert.equal(second.status,429);
+ assert.equal(calls,1);
 });

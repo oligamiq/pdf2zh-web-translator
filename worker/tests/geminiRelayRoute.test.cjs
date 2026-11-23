@@ -10,8 +10,11 @@ test('PDFTR public Worker routes authenticated streaming request into internal G
  await build({entryPoints:[path.join(root,'src','index.ts')],outfile,platform:'browser',format:'esm',bundle:true,logLevel:'silent',target:'es2022'});
  const {default:worker}=await import(pathToFileURL(outfile).href+'?fresh='+Date.now());
  let calls=0;
+ const dbRows=new Map();
  const env={
-  CORS_ORIGIN:'https://pdftr.pages.dev',
+  DB:{prepare(sql){return {bind(...args){return {async run(){const [week,cap]=args;const n=dbRows.get(week)||0;if(n>=cap)return {meta:{changes:0}};dbRows.set(week,n+1);return {meta:{changes:1}};},async first(){return {used:dbRows.get(args[0])||0};}}}}}},
+  PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'5',
+  CORS_ORIGIN:'https://pdftr.pages.dev', PUBLIC_RATE_LIMIT_SALT:'test-salt',
   PDFTR_GEMINI_PROXY_TOKEN:'proxy-token-for-PC',GEMINI_GATEWAY_BEARER:'gateway-token',
   GEMINI_GATEWAY:{fetch:async request=>{calls++;assert.equal(new URL(request.url).pathname,'/v1/chat/completions');
     assert.equal(request.headers.get('Authorization'),'Bearer gateway-token');
@@ -26,4 +29,16 @@ test('PDFTR public Worker routes authenticated streaming request into internal G
  const ok=await worker.fetch(req('proxy-token-for-PC'),env,{waitUntil(){}});
  assert.equal(ok.status,200);assert.equal(ok.headers.get('Content-Type'),'text/event-stream');
  assert.equal((await ok.text()).includes('[DONE]'),true);assert.equal(calls,1);
+ const limitResponse=await worker.fetch(new Request('https://pdftr.oligami.workers.dev/limits'),env,{waitUntil(){}});
+ assert.equal(limitResponse.status,200);
+ const limitData=await limitResponse.json();
+ assert.equal(limitData.jobs_per_day,3);
+ assert.deepEqual({
+  limit:limitData.free_shared_weekly_requests?.limit,
+  used:limitData.free_shared_weekly_requests?.used,
+  remaining:limitData.free_shared_weekly_requests?.remaining,
+  shared:limitData.free_shared_weekly_requests?.shared,
+  unit:limitData.free_shared_weekly_requests?.unit
+ },{limit:5,used:1,remaining:4,shared:true,unit:'gateway_requests'});
+
 });

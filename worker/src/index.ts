@@ -4,6 +4,7 @@ import { createRemoteJWKSet, jwtVerify, createLocalJWKSet } from 'jose'
 import { isRetentionExemptIdentity, isServiceLimitExemptIdentity, retentionDaysForScope, usageLimitsForScope, pdfViewTokenMessage, isExpiredAt } from './retention'
 import { publicFallbackProviderPlan, publicFallbackApiKeys, publicFallbackProviderTuning, publicFallbackRouteReady } from './publicFallback'
 import { proxyGeminiChat } from './geminiRelay'
+import { readWeeklyBudget, parseWeeklyLimit } from './weeklyFreeBudget'
 
 function isOpenAICompatibleProvider(providerType: string | null | undefined): boolean {
   return providerType === "openai_compatible" || providerType === "openaicompatible";
@@ -88,6 +89,7 @@ export type Env = {
   PDFTR_GEMINI_PROXY_TOKEN?: string;
   GEMINI_GATEWAY_BEARER?: string;
   GEMINI_GATEWAY?: Fetcher;
+  PDFTR_FREE_WEEKLY_REQUEST_LIMIT?: string;
   SILICONFLOW_API_KEY?: string;
   SMOKE_TOKEN?: string;
 }
@@ -965,6 +967,16 @@ app.get('/limits', async (c) => {
   const todayDate = new Date().toISOString().split('T')[0];
   const usageRecord = await c.env.DB.prepare(`SELECT jobs_created FROM usage_limits WHERE scope = ? AND subject_hash = ? AND day = ?`).bind(limitScope, subjectHash, todayDate).first();
   const jobsUsedToday = (usageRecord?.jobs_created as number) || 0;
+  // Shared Free pool belongs to PDFTR and is independent of per-user daily jobs.
+  // Reading must not reserve a request or interfere with BYOK translation.
+  let freeSharedWeeklyRequests: Awaited<ReturnType<typeof readWeeklyBudget>> | {status:'unavailable'} | null = null;
+  if (parseWeeklyLimit(c.env.PDFTR_FREE_WEEKLY_REQUEST_LIMIT)!==null) {
+    try {
+      freeSharedWeeklyRequests=await readWeeklyBudget(c.env.DB,c.env.PDFTR_FREE_WEEKLY_REQUEST_LIMIT);
+    } catch {
+      freeSharedWeeklyRequests={status:'unavailable'};
+    }
+  }
 
   return c.json({
     scope: limitScope,
@@ -972,6 +984,7 @@ app.get('/limits', async (c) => {
     jobs_per_day: MAX_JOBS_PER_DAY,
     jobs_used_today: jobsUsedToday,
     jobs_remaining_today: MAX_JOBS_PER_DAY === null ? null : Math.max(0, MAX_JOBS_PER_DAY - jobsUsedToday),
+    free_shared_weekly_requests: freeSharedWeeklyRequests,
     usage_limit_exempt: usageLimitExempt,
     retention_days: retentionDaysForScope(isGuest, retentionExempt),
     retention_exempt: retentionExempt,

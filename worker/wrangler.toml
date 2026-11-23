@@ -30,3 +30,7 @@ PUBLIC_FALLBACK_LLM_MODEL = "gemini-3-flash-preview"
 # Use separate PDFTR_GEMINI_PROXY_TOKEN and GEMINI_GATEWAY_BEARER Worker Secrets.
 # Google API keys remain ONLY in gemini-worker-gateway; no Ollama keys forwarded.
 # Keep native siliconflow_free as the final fallback.
+
+# Required before switching PDFTR Free Gemini production on:
+# PDFTR_FREE_WEEKLY_REQUEST_LIMIT = "<operator-approved-positive-integer>"
+# Do not invent a default or deploy before migration 0017 + actual quota decision.
