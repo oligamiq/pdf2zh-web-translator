@@ -1800,8 +1800,8 @@ app.post('/agent/claim', async (c) => {
     `)
   ])
 
-  // Find a queued, non-expired job.
-  const job = await c.env.DB.prepare(`SELECT id, original_filename, llm_source, llm_base_url, llm_model, encrypted_api_key_snapshot, api_key_snapshot_iv, owner_type, public_client_hash, public_ip_hash, public_expires_at, file_size_bytes, turnstile_verified, llm_credential_mode, target_language FROM jobs WHERE status = 'queued' AND deleted_at IS NULL AND (owner_type <> 'public' OR (public_expires_at IS NOT NULL AND julianday(public_expires_at) > julianday('now'))) ORDER BY created_at ASC LIMIT 1`).first()
+  // Delayed jobs stay in the same durable queue, but cannot be claimed before quota reset.
+  const job = await c.env.DB.prepare(`SELECT id, original_filename, llm_source, llm_base_url, llm_model, encrypted_api_key_snapshot, api_key_snapshot_iv, owner_type, public_client_hash, public_ip_hash, public_expires_at, file_size_bytes, turnstile_verified, llm_credential_mode, target_language FROM jobs WHERE status = 'queued' AND deleted_at IS NULL AND (deferred_until IS NULL OR julianday(deferred_until) <= julianday('now')) AND (owner_type <> 'public' OR (public_expires_at IS NOT NULL AND julianday(public_expires_at) > julianday('now'))) ORDER BY created_at ASC LIMIT 1`).first()
   if (!job) return c.json({ job: null })
 
   let decryptedApiKey = null;
@@ -1853,13 +1853,20 @@ app.post('/agent/claim', async (c) => {
 
   const now = new Date().toISOString()
   const result = await c.env.DB.prepare(
-    `UPDATE jobs SET status = 'running', worker_id = ?, claimed_at = ?, started_at = ? WHERE id = ? AND status = 'queued'`
+    `UPDATE jobs SET status = 'running', worker_id = ?, claimed_at = ?, started_at = ?,
+       progress_phase = CASE WHEN deferred_until IS NOT NULL THEN 'resuming' ELSE progress_phase END,
+       progress_message = CASE WHEN deferred_until IS NOT NULL THEN 'Resuming after free API quota reset' ELSE progress_message END,
+       deferred_until = NULL
+     WHERE id = ? AND status = 'queued'
+       AND deleted_at IS NULL
+       AND (deferred_until IS NULL OR julianday(deferred_until) <= julianday('now'))`
   ).bind(workerId, now, now, job.id).run()
 
   if (result.meta.changes === 1) {
     return c.json({
       job: {
         id: job.id,
+        claimed_at: now,
         llm_settings: {
           source: job.llm_source,
           base_url: job.llm_base_url,
@@ -1873,6 +1880,40 @@ app.post('/agent/claim', async (c) => {
   }
   return c.json({ job: null })
 })
+
+// Requeue on a verified Free quota exhaustion, not on arbitrary provider errors.
+app.post('/agent/jobs/:id/defer', async (c) => {
+  const id = c.req.param('id');
+  let body: Record<string, unknown>;
+  try { body = await c.req.json(); } catch { return c.json({error:'invalid_request'},400); }
+  const retrySeconds = body?.retry_after_seconds;
+  const leaseWorkerId = body?.worker_id;
+  const leaseClaimedAt = body?.claimed_at;
+  if(body?.reason !== 'quota_exhausted' ||
+     typeof retrySeconds !== 'number' || !Number.isInteger(retrySeconds) ||
+     retrySeconds < 1 || retrySeconds > 604800 ||
+     typeof leaseWorkerId !== 'string' || leaseWorkerId.length < 1 || leaseWorkerId.length > 128 ||
+     typeof leaseClaimedAt !== 'string' || leaseClaimedAt.length < 10 || leaseClaimedAt.length > 48 ||
+     !Number.isFinite(Date.parse(leaseClaimedAt))) {
+    return c.json({error:'invalid_quota_deferral'},400);
+  }
+
+  const due = new Date(Date.now() + retrySeconds * 1000).toISOString();
+  const result = await c.env.DB.prepare(`
+    UPDATE jobs
+       SET status='queued', deferred_until=?, defer_count=defer_count+1,
+           worker_id=NULL, claimed_at=NULL, started_at=NULL, finished_at=NULL,
+           progress_phase='waiting_quota',
+           progress_message='Waiting for free API quota reset', error_message=NULL
+     WHERE id=? AND status='running' AND deleted_at IS NULL
+       AND worker_id=? AND claimed_at=?
+       AND defer_count < 24
+       AND (owner_type <> 'public' OR
+           (public_expires_at IS NOT NULL AND julianday(public_expires_at) > julianday('now')))
+  `).bind(due,id,leaseWorkerId,leaseClaimedAt).run();
+  if(result.meta.changes !== 1) return c.json({error:'job_not_deferrable'},409);
+  return c.json({ok:true,status:'queued',progress_phase:'waiting_quota',deferred_until:due});
+});
 
 app.post('/agent/jobs/:id/provider_stats', async (c) => {
   const id = c.req.param('id')

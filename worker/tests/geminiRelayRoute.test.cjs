@@ -22,7 +22,7 @@ test('PDFTR public Worker routes authenticated streaming request into internal G
  };
  const req=(token)=>new Request('https://pdftr.oligami.workers.dev/internal/gemini/v1/chat/completions',{
   method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Accept':'text/event-stream'},
-  body:JSON.stringify({model:'gemini-3-flash-preview',stream:true,messages:[{role:'user',content:'Hello'}]})
+  body:JSON.stringify({model:'gemini-3.1-flash-lite',stream:true,messages:[{role:'user',content:'Hello'}]})
  });
  const unauthorized=await worker.fetch(req('not-correct'),env,{waitUntil(){}});
  assert.equal(unauthorized.status,401);assert.equal(calls,0);

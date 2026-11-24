@@ -32,11 +32,14 @@ CREATE TABLE IF NOT EXISTS jobs (
     active_provider_name TEXT,
     deleted_at TEXT,
     execution_metadata TEXT,
-    target_language TEXT NOT NULL DEFAULT 'ja'
+    target_language TEXT NOT NULL DEFAULT 'ja',
+    deferred_until DATETIME,
+    defer_count INTEGER NOT NULL DEFAULT 0 CHECK (defer_count >= 0)
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_user_id ON jobs(user_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_deferred_until ON jobs(status, deferred_until);
 
 CREATE TABLE IF NOT EXISTS user_llm_settings (
     user_id TEXT PRIMARY KEY,

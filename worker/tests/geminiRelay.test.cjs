@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {proxyGeminiChat} = require('../.tmp/gemini-relay-test/geminiRelay.js');
 
 const url='https://pdftr.oligami.workers.dev/internal/gemini/v1/chat/completions';
-const body=JSON.stringify({model:'gemini-3-flash-preview',messages:[{role:'user',content:'Translate text'}],stream:true});
+const body=JSON.stringify({model:'gemini-3.1-flash-lite',messages:[{role:'user',content:'Translate text'}],stream:true});
 const makeRequest=(token='pdftr-proxy-secret')=>new Request(url,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Accept':'text/event-stream','X-Irrelevant':'do-not-forward'},body});
 const weeklyDb=()=>{
  const rows=new Map();

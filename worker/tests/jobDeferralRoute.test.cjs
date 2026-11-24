@@ -1,0 +1,126 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {DatabaseSync} = require('node:sqlite');
+const {build} = require('esbuild');
+const fs = require('node:fs');
+const path = require('node:path');
+const {pathToFileURL} = require('node:url');
+
+async function makeWorker() {
+  const root = path.resolve(__dirname, '..');
+  const outfile = path.join(root, '.tmp', 'job-deferral-integration-worker.mjs');
+  await build({entryPoints:[path.join(root, 'src', 'index.ts')], outfile, platform:'browser',
+    format:'esm', bundle:true, logLevel:'silent', target:'es2022'});
+  return (await import(pathToFileURL(outfile).href + '?test=' + Date.now())).default;
+}
+
+function createDB() {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(`
+    CREATE TABLE jobs (
+      id TEXT PRIMARY KEY, original_filename TEXT, llm_source TEXT, llm_base_url TEXT,
+      llm_model TEXT, encrypted_api_key_snapshot TEXT, api_key_snapshot_iv TEXT,
+      owner_type TEXT NOT NULL DEFAULT 'firebase', created_at DATETIME DEFAULT CURRENT_TIMESTAMP, public_client_hash TEXT, public_ip_hash TEXT,
+      public_expires_at TEXT, file_size_bytes INTEGER, turnstile_verified INTEGER,
+      llm_credential_mode TEXT, target_language TEXT, status TEXT,
+      worker_id TEXT, claimed_at TEXT, started_at TEXT, finished_at TEXT,
+      deleted_at TEXT, progress_percent INTEGER DEFAULT 0,
+      progress_phase TEXT, progress_message TEXT, error_message TEXT,
+      deferred_until TEXT, defer_count INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE job_api_provider_snapshots (id TEXT PRIMARY KEY, job_id TEXT, priority INTEGER);
+  `);
+  const db = {
+    prepare(sql) {
+      const bound=(args=[])=>({
+        async run() {return {meta:{changes:sqlite.prepare(sql).run(...args).changes}};},
+        async first() {return sqlite.prepare(sql).get(...args) ?? null;},
+        async all() {return {results:sqlite.prepare(sql).all(...args)};},
+      });
+      return {bind:(...args)=>bound(args), ...bound()};
+    },
+    async batch(statements) {
+      const out = [];
+      for(const stmt of statements) out.push(await stmt.run());
+      return out;
+    }
+  };
+  return {db, sqlite};
+}
+const req=(path,token='agent-secret',body={})=>new Request('https://pdftr.oligami.workers.dev'+path,{
+  method:'POST', headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+  body:JSON.stringify(body)
+});
+
+test('quota exhaustion persists a deferred job that is unclaimable until its deadline', async()=>{
+ const worker = await makeWorker(),{db,sqlite}=createDB();
+ const env={DB:db, AGENT_TOKEN:'agent-secret', CORS_ORIGIN:'https://pdftr.pages.dev'};
+ sqlite.prepare("INSERT INTO jobs(id,status,original_filename,owner_type,progress_percent,progress_phase,worker_id,claimed_at) VALUES('job_a','running','example.pdf','firebase',67,'processing','test-agent',datetime('now'))").run();
+ const claimedAt = sqlite.prepare("SELECT claimed_at FROM jobs WHERE id='job_a'").get().claimed_at;
+ const identity={worker_id:'test-agent',claimed_at:claimedAt};
+ const url='/agent/jobs/job_a/defer';
+ assert.equal((await worker.fetch(req(url,'bad',{reason:'quota_exhausted',retry_after_seconds:900,...identity}),env,{})).status,401);
+ for(const input of [{reason:'other',retry_after_seconds:900},{reason:'quota_exhausted',retry_after_seconds:0},{reason:'quota_exhausted',retry_after_seconds:604801},{reason:'quota_exhausted',retry_after_seconds:'900'},{reason:'quota_exhausted',retry_after_seconds:1.5}]){
+   const bad=await worker.fetch(req(url,'agent-secret',{...input,...identity}),env,{});
+   assert.equal(bad.status,400,JSON.stringify(input));
+ }
+ const forged=await worker.fetch(req(url,'agent-secret',{reason:'quota_exhausted',retry_after_seconds:900,worker_id:'other',claimed_at:claimedAt}),env,{});
+ assert.equal(forged.status,409);
+ const stale=await worker.fetch(req(url,'agent-secret',{reason:'quota_exhausted',retry_after_seconds:900,worker_id:'test-agent',claimed_at:'2000-01-01T00:00:00.000Z'}),env,{});
+ assert.equal(stale.status,409);
+ const ok=await worker.fetch(req(url,'agent-secret',{reason:'quota_exhausted',retry_after_seconds:900,...identity}),env,{});
+ assert.equal(ok.status,200,await ok.text());
+ const state=sqlite.prepare("SELECT status,progress_percent,progress_phase,worker_id,claimed_at,deferred_until,defer_count FROM jobs WHERE id='job_a'").get();
+ assert.equal(state.status,'queued');
+ assert.equal(state.progress_percent,67);
+ assert.equal(state.progress_phase,'waiting_quota');
+ assert.equal(state.claimed_at,null);
+ assert.equal(state.defer_count,1);
+ assert.ok(Date.parse(state.deferred_until)>Date.now()+800000);
+ assert.equal((await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'test-agent'}),env,{})).status,200);
+ const tooEarly=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'test-agent'}),env,{});
+ assert.equal((await tooEarly.json()).job,null);
+ sqlite.prepare("UPDATE jobs SET deferred_until=datetime('now', '-1 minute') WHERE id='job_a'").run();
+ const due=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'test-agent'}),env,{});
+ const resumed=(await due.json()).job;
+ assert.equal(resumed?.id,'job_a');
+ assert.equal(typeof resumed?.claimed_at,'string');
+ const claimed=sqlite.prepare("SELECT status,worker_id,deferred_until,defer_count FROM jobs WHERE id='job_a'").get();
+ assert.equal(claimed.status,'running');
+ assert.equal(claimed.worker_id,'test-agent');
+ assert.equal(claimed.deferred_until,null);
+ assert.equal(claimed.defer_count,1);
+ sqlite.prepare("UPDATE jobs SET status='completed' WHERE id='job_a'").run();
+ const duplicated=await worker.fetch(req(url,'agent-secret',{reason:'quota_exhausted',retry_after_seconds:60,...identity}),env,{});
+ assert.equal(duplicated.status,409);
+ sqlite.close();
+});
+
+test('expired public jobs do not resume on quota deadline', async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB();
+ const env={DB:db,AGENT_TOKEN:'agent-secret',CORS_ORIGIN:'https://pdftr.pages.dev'};
+ sqlite.prepare("INSERT INTO jobs(id,status,original_filename,owner_type,public_expires_at,deferred_until) VALUES('expired','queued','example.pdf','public',datetime('now','-1 minute'),datetime('now','-2 minute'))").run();
+ const r=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'test'}),env,{});
+ assert.equal((await r.json()).job,null);
+ const s=sqlite.prepare("SELECT status,progress_phase FROM jobs WHERE id='expired'").get();
+ assert.equal(s.status,'failed');assert.equal(s.progress_phase,'failed');
+ sqlite.close();
+});
+
+test('quota deferral migration applies to existing D1 job schema',()=>{
+ const root=path.resolve(__dirname,'..');
+ const legacy=new DatabaseSync(':memory:');
+ legacy.exec('CREATE TABLE jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL);');
+ legacy.exec(fs.readFileSync(path.join(root,'migrations','0018_quota_deferred_jobs.sql'),'utf8'));
+ const names=legacy.prepare("PRAGMA table_info(jobs)").all().map(c=>c.name);
+ assert.ok(names.includes('deferred_until'));
+ assert.ok(names.includes('defer_count'));
+ legacy.close();
+ const latest=new DatabaseSync(':memory:');
+ latest.exec(fs.readFileSync(path.join(root,'schema.sql'),'utf8'));
+ const current=latest.prepare("PRAGMA table_info(jobs)").all().map(c=>c.name);
+ assert.ok(current.includes('deferred_until'));
+ assert.ok(current.includes('defer_count'));
+ assert.ok(latest.prepare("PRAGMA index_list(jobs)").all().some(index=>index.name==='idx_jobs_deferred_until'));
+ latest.close();
+});
