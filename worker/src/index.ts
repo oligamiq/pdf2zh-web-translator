@@ -1908,9 +1908,11 @@ app.post('/agent/jobs/:id/defer', async (c) => {
      WHERE id=? AND status='running' AND deleted_at IS NULL
        AND worker_id=? AND claimed_at=?
        AND defer_count < 24
+       -- Guest receipts expire after 24h: never promise to resume a job
+       -- at a deadline when it will no longer be retrievable.
        AND (owner_type <> 'public' OR
-           (public_expires_at IS NOT NULL AND julianday(public_expires_at) > julianday('now')))
-  `).bind(due,id,leaseWorkerId,leaseClaimedAt).run();
+           (public_expires_at IS NOT NULL AND julianday(public_expires_at) > julianday(?)))
+  `).bind(due,id,leaseWorkerId,leaseClaimedAt,due).run();
   if(result.meta.changes !== 1) return c.json({error:'job_not_deferrable'},409);
   return c.json({ok:true,status:'queued',progress_phase:'waiting_quota',deferred_until:due});
 });

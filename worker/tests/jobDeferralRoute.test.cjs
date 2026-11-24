@@ -96,6 +96,23 @@ test('quota exhaustion persists a deferred job that is unclaimable until its dea
  sqlite.close();
 });
 
+test('public guest job cannot be deferred beyond its 24-hour receipt expiry', async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB();
+ const env={DB:db,AGENT_TOKEN:'agent-secret',CORS_ORIGIN:'https://pdftr.pages.dev'};
+ sqlite.prepare("INSERT INTO jobs(id,status,original_filename,owner_type,public_expires_at,worker_id,claimed_at,progress_percent) VALUES('near_expiry','running','synthetic.pdf','public',datetime('now','+5 minutes'),'test-agent',datetime('now'),43)").run();
+ const lease=sqlite.prepare("SELECT claimed_at FROM jobs WHERE id='near_expiry'").get().claimed_at;
+ const r=await worker.fetch(req('/agent/jobs/near_expiry/defer','agent-secret',{
+   reason:'quota_exhausted',retry_after_seconds:900,worker_id:'test-agent',claimed_at:lease
+ }),env,{});
+ assert.equal(r.status,409,await r.text());
+ const state=sqlite.prepare("SELECT status,deferred_until,defer_count,progress_percent FROM jobs WHERE id='near_expiry'").get();
+ assert.equal(state.status,'running');
+ assert.equal(state.deferred_until,null);
+ assert.equal(state.defer_count,0);
+ assert.equal(state.progress_percent,43);
+ sqlite.close();
+});
+
 test('expired public jobs do not resume on quota deadline', async()=>{
  const worker=await makeWorker(),{db,sqlite}=createDB();
  const env={DB:db,AGENT_TOKEN:'agent-secret',CORS_ORIGIN:'https://pdftr.pages.dev'};
