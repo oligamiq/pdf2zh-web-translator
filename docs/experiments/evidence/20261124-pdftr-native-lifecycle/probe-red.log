@@ -1,0 +1,46 @@
+child_cancel PASS 0.06 s
+child_finish PASS 0.26 s
+Log thread did not finish in time
+Failure in listener_process
+Traceback (most recent call last):
+  File "/home/oligami/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/lib/python3.12/asyncio/tasks.py", line 520, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "/home/oligami/projects/pdf2zh-web-translator/scripts/probe_pdftr_native_lifecycle.py", line 60, in consume
+    async for event in events:
+  File "/home/oligami/projects/pdf2zh-web-translator/pc-api-python/native_translation_lifecycle.py", line 32, in managed_translation_stream
+    async for event in events:
+  File "/tmp/pdftr-native-stop-OAUX0I/venv312/lib/python3.12/site-packages/pdf2zh_next/high_level.py", line 428, in _translate_in_subprocess
+    async for event in cb:
+  File "/tmp/pdftr-native-stop-OAUX0I/venv312/lib/python3.12/site-packages/pdf2zh_next/utils/asynchronize/__init__.py", line 82, in __anext__
+    result = await asyncio.wait_for(self.queue.get(), self.timeout)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/oligami/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/lib/python3.12/asyncio/tasks.py", line 520, in wait_for
+    return await fut
+           ^^^^^^^^^
+  File "/home/oligami/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/lib/python3.12/asyncio/queues.py", line 158, in get
+    await getter
+asyncio.exceptions.CancelledError
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/oligami/projects/pdf2zh-web-translator/scripts/probe_pdftr_native_lifecycle.py", line 77, in <module>
+    asyncio.run(run())
+  File "/home/oligami/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/lib/python3.12/asyncio/runners.py", line 195, in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+  File "/home/oligami/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/lib/python3.12/asyncio/runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/oligami/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/lib/python3.12/asyncio/base_events.py", line 691, in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+  File "/home/oligami/projects/pdf2zh-web-translator/scripts/probe_pdftr_native_lifecycle.py", line 65, in run
+    await asyncio.wait_for(consume(), 10)
+  File "/home/oligami/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/lib/python3.12/asyncio/tasks.py", line 519, in wait_for
+    async with timeouts.timeout(timeout):
+               ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/oligami/.local/share/uv/python/cpython-3.12.13-linux-x86_64-gnu/lib/python3.12/asyncio/timeouts.py", line 115, in __aexit__
+    raise TimeoutError from exc_val
+TimeoutError

@@ -1,0 +1,5 @@
+child_cancel PASS 0.06 s
+child_finish PASS 0.26 s
+Log thread did not finish in time
+child_crash PASS 3.31 s
+Failure in listener_process

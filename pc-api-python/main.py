@@ -22,7 +22,8 @@ from pydantic import BaseModel
 import httpx
 import aiofiles
 
-from pdf2zh_next.high_level import do_translate_async_stream, SettingsModel
+from pdf2zh_next.high_level import SettingsModel
+from native_translation_lifecycle import managed_translation_stream as do_translate_async_stream, native_writer_active
 import math
 from router import handle_router_request, ROUTER_STATES
 from quota_defer import quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
@@ -289,6 +290,8 @@ async def delete_job(job_id: str):
                 pass
         if job_id in ACTIVE_JOB_IDS:
             return JSONResponse({"error": "job_active_cancellation_requested"}, status_code=409)
+    if native_writer_active():
+        return JSONResponse({"error": "native_writer_still_active"}, status_code=409)
     try:
         purge_job_cache(job_id, ENGINE_CACHE_DB, JOB_CACHE_ARCHIVE_DIR)
     except Exception:
@@ -407,7 +410,7 @@ async def trigger_run(job_id: str, background_tasks: BackgroundTasks):
     # Managed production work must enter through the durable D1 queue.
     if os.environ.get("PC_AGENT_AUTOSTART") != "false":
         return JSONResponse({"error": "managed_agent_enabled"}, status_code=409)
-    if (deletion_fenced(job_id) or job_id in ACTIVE_JOB_IDS
+    if (deletion_fenced(job_id) or ACTIVE_JOB_IDS or native_writer_active()
             or job_id in ACTIVE_UPLOAD_IDS
             or not os.path.isfile(os.path.join(UPLOAD_DIR, job_id, "input.pdf"))):
         return JSONResponse({"error": "job_not_runnable"}, status_code=409)
@@ -462,6 +465,9 @@ async def agent_loop():
                             logger.warning("Deletion reconciliation HTTP %d", reconciliation.status_code)
                     except Exception as exc:
                         logger.warning("Deletion reconciliation deferred: %s", type(exc).__name__)
+                    if native_writer_active():
+                        logger.warning("Previous native translation child still active; deferring claim")
+                        break
                     CLAIM_IN_FLIGHT = True
                     try:
                         resp = await client.post(
@@ -699,6 +705,8 @@ async def agent_loop():
                         log_tail = deque(maxlen=100)
 
                         for engine_idx, engine_info in enumerate(engines_to_try):
+                            if native_writer_active():
+                                raise RuntimeError("Previous native translation child still active")
                             if job_id in CANCEL_REQUESTED:
                                 raise RuntimeError("Job cancellation requested before translation engine")
                             if job_success:
@@ -750,50 +758,53 @@ async def agent_loop():
                             )
 
                             try:
-                                async for event in do_translate_async_stream(settings, input_path):
-                                    if job_id in CANCEL_REQUESTED:
-                                        raise RuntimeError("Job cancellation requested during translation")
-                                    stream_started = True
-                                    ev_type = event.get("type")
+                                async with aclosing(do_translate_async_stream(settings, input_path)) as events:
+                                    async for event in events:
+                                        if job_id in CANCEL_REQUESTED:
+                                            raise RuntimeError("Job cancellation requested during translation")
+                                        stream_started = True
+                                        ev_type = event.get("type")
 
-                                    state = ROUTER_STATES.get(job_id, {})
-                                    active_display_name = state.get("active_provider_name", display_name)
-                                    log_msg = str(event)
-                                    if not log_tail or log_tail[-1] != log_msg:
-                                        log_tail.append(log_msg)
+                                        state = ROUTER_STATES.get(job_id, {})
+                                        active_display_name = state.get("active_provider_name", display_name)
+                                        log_msg = str(event)
+                                        if not log_tail or log_tail[-1] != log_msg:
+                                            log_tail.append(log_msg)
 
-                                    with open(log_path, 'a', encoding='utf-8') as f:
-                                        f.write(log_msg + "\n")
+                                        with open(log_path, 'a', encoding='utf-8') as f:
+                                            f.write(log_msg + "\n")
 
-                                    if ev_type in ("progress_start", "progress_update", "progress_end", "finish"):
-                                        new_percent = normalize_progress(event.get("overall_progress", event.get("percent")))
-                                        percent = last_progress_percent if new_percent is None else max(last_progress_percent, new_percent)
-                                        phase = event.get("phase", "processing")
+                                        if ev_type in ("progress_start", "progress_update", "progress_end", "finish"):
+                                            new_percent = normalize_progress(event.get("overall_progress", event.get("percent")))
+                                            percent = min(99.0, last_progress_percent if new_percent is None else max(last_progress_percent, new_percent))
+                                            phase = event.get("phase", "processing")
+                                            if phase == "completed":
+                                                phase = "finalizing"
 
-                                        if ev_type == "finish":
-                                            finish_received = True
-                                            current_state = ROUTER_STATES.get(job_id, {})
-                                            if (quota_wait_for_state(current_state, router_used=router_used_val) is not None
-                                                    or gemini_failed_segment_count(current_state, router_used=router_used_val) > 0):
-                                                # pdf2zh-next can report finish even when
-                                                # earlier segment translations silently failed.
-                                                percent = min(99.0, last_progress_percent)
-                                                phase = "processing"
-                                            else:
-                                                percent = 100
-                                                phase = "completed"
+                                            if ev_type == "finish":
+                                                finish_received = True
+                                                current_state = ROUTER_STATES.get(job_id, {})
+                                                if (quota_wait_for_state(current_state, router_used=router_used_val) is not None
+                                                        or gemini_failed_segment_count(current_state, router_used=router_used_val) > 0):
+                                                    # pdf2zh-next can report finish even when
+                                                    # earlier segment translations silently failed.
+                                                    percent = min(99.0, last_progress_percent)
+                                                    phase = "processing"
+                                                else:
+                                                    percent = 99.0
+                                                    phase = "finalizing"
 
-                                        now_t = asyncio.get_event_loop().time()
-                                        if ev_type == "finish" or now_t - last_progress_time > 0.5 or percent > last_progress_percent:
-                                            last_progress_time = now_t
-                                            last_progress_percent = percent
-                                            await report_progress(
-                                                percent,
-                                                phase,
-                                                event.get("message", ""),
-                                                active_provider_name=active_display_name,
-                                                execution_metadata=execution_metadata,
-                                            )
+                                            now_t = asyncio.get_event_loop().time()
+                                            if ev_type == "finish" or now_t - last_progress_time > 0.5 or percent > last_progress_percent:
+                                                last_progress_time = now_t
+                                                last_progress_percent = percent
+                                                await report_progress(
+                                                    percent,
+                                                    phase,
+                                                    event.get("message", ""),
+                                                    active_provider_name=active_display_name,
+                                                    execution_metadata=execution_metadata,
+                                                )
 
                                 state = ROUTER_STATES.get(job_id, {})
                                 if quota_wait_for_state(state, router_used=router_used_val) is not None:
