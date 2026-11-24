@@ -260,3 +260,12 @@ OBSERVED: gemini-3.5-flash-lite 3/3 HTTP200, no thought leakage, 0.799–1.117s;
 LIMITS: Only one short synthetic paragraph, not real PDF E2E; no sustained performance/Free quota confirmation. Current model still gemini-3-flash-preview in staged PDFTR code and production remains Ollama. No model switchover, quotas or Secrets changed.
 STATUS: BOUNDED REAL PROVIDER API CHECK EXECUTED; MODEL SELECTION UNDECIDED; OVERALL PDFTR CUTOVER ACTIVE.
 [END REAL GEMINI CANDIDATES]
+
+[2026-11-24 JST — USER-SELECTED PDFTR TRANSLATION MODEL]
+USER ORIGINAL VERBATIM: 「なら3.1で」
+CONTEXT: User chose Gemini 3.1 Flash-Lite (gemini-3.1-flash-lite) from the 2026-11-24 real Google API trials as PDFTR's main Gemini translation model. This supersedes earlier proposed preference for Gemma 4 first, and the prior unapproved 3.5 Flash-Lite-primary comparison. Historical references to gemini-3-flash-preview are old branch/plan states, not the current desired model.
+IMPLEMENTED IN STAGED CODE: worker/wrangler.toml PUBLIC_FALLBACK_LLM_MODEL set to gemini-3.1-flash-lite; matching public fallback test fixture and a config assertion added. Preserved dedicated PDFTR Gateway endpoint, credentials model, native SiliconFlow fallback, user custom providers, and existing routing code.
+EXPERIMENTAL EVIDENCE: Real provider via protected Gateway OpenAI-compatible API returned 3/3 clean Japanese scientific translations with preserved η/k/E/V/13.56MHz; 3.1 Flash-Lite latencies 1.063–2.077s. This is one short synthetic paragraph, not production PDF acceptance.
+RELEASE GATES UNCHANGED: NO Cloudflare production deployment or live public Ollama cutover. Must still verify actual PDF E2E, project-level RPM/TPM/RPD, chosen shared weekly and per-job caps, Free-only entitlement and privacy disclosure before rollout. No Paid or auto-recharge.
+STATE: MODEL_CHOICE_APPROVED; STAGED_CONFIG_UPDATED; PRODUCTION_UNCHANGED.
+[END USER MODEL SELECTION]

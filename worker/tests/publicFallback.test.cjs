@@ -2,6 +2,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { publicFallbackConfigError, publicFallbackProviderPlan, publicFallbackApiKeys, publicFallbackProviderTuning, publicFallbackRouteReady } = require('../.tmp/public-fallback-test/publicFallback.js');
 
+// The chosen translation model must be the staged PDFTR Worker default, not only a test fixture.
+test('staged PDFTR Gemini fallback uses selected 3.1 Flash-Lite model',()=>{
+ const {readFileSync}=require('node:fs');
+ const config=readFileSync(require('node:path').join(__dirname,'../wrangler.toml'),'utf8');
+ assert.match(config,/^PUBLIC_FALLBACK_LLM_MODEL\s*=\s*"gemini-3\.1-flash-lite"\s*$/m);
+});
+
 test('siliconflow_free needs no endpoint, model, or API key', () => {
   assert.equal(publicFallbackConfigError('siliconflow_free', undefined, undefined, false), null);
   assert.deepEqual(publicFallbackProviderPlan('siliconflow_free', undefined, undefined, 0), [{
@@ -51,7 +58,7 @@ test('PDFTR worker proxy uses its isolated token, never any Google API key or Ol
  assert.deepEqual(publicFallbackApiKeys(host+'/',secrets),['pdftr-proxy-token']);
  assert.deepEqual(publicFallbackApiKeys('https://pdftr.oligami.workers.dev.evil.example/internal/gemini/v1',secrets),[]);
  assert.deepEqual(publicFallbackApiKeys(host,{...secrets,PDFTR_GEMINI_PROXY_TOKEN:undefined}),[]);
- const providers=publicFallbackProviderPlan('openai_compatible',host,'gemini-3-flash-preview',1);
+ const providers=publicFallbackProviderPlan('openai_compatible',host,'gemini-3.1-flash-lite',1);
  assert.deepEqual(providers.map(p=>p.providerType),['openai_compatible','siliconflow_free']);
  assert.equal(providers[0].serverApiKeyIndex,0);
  assert.equal(providers[0].displayName,'Gemini Gateway');
