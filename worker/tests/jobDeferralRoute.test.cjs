@@ -96,6 +96,21 @@ test('quota exhaustion persists a deferred job that is unclaimable until its dea
  sqlite.close();
 });
 
+test('agent claim includes trusted privacy expiration metadata for encrypted per-job cache', async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB();
+ const env={DB:db,AGENT_TOKEN:'agent-secret',CORS_ORIGIN:'https://pdftr.pages.dev'};
+ sqlite.prepare("INSERT INTO jobs(id,status,original_filename,owner_type,public_expires_at) VALUES('guest_claim','queued','synthetic.pdf','public',datetime('now','+10 hours'))").run();
+ const row=sqlite.prepare("SELECT created_at,public_expires_at FROM jobs WHERE id='guest_claim'").get();
+ const res=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'cache-agent'}),env,{});
+ assert.equal(res.status,200);
+ const claimed=(await res.json()).job;
+ assert.equal(claimed.id,'guest_claim');
+ assert.equal(claimed.owner_type,'public');
+ assert.equal(claimed.public_expires_at,row.public_expires_at);
+ assert.equal(claimed.created_at,row.created_at);
+ sqlite.close();
+});
+
 test('public guest job cannot be deferred beyond its 24-hour receipt expiry', async()=>{
  const worker=await makeWorker(),{db,sqlite}=createDB();
  const env={DB:db,AGENT_TOKEN:'agent-secret',CORS_ORIGIN:'https://pdftr.pages.dev'};

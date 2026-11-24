@@ -1801,7 +1801,7 @@ app.post('/agent/claim', async (c) => {
   ])
 
   // Delayed jobs stay in the same durable queue, but cannot be claimed before quota reset.
-  const job = await c.env.DB.prepare(`SELECT id, original_filename, llm_source, llm_base_url, llm_model, encrypted_api_key_snapshot, api_key_snapshot_iv, owner_type, public_client_hash, public_ip_hash, public_expires_at, file_size_bytes, turnstile_verified, llm_credential_mode, target_language FROM jobs WHERE status = 'queued' AND deleted_at IS NULL AND (deferred_until IS NULL OR julianday(deferred_until) <= julianday('now')) AND (owner_type <> 'public' OR (public_expires_at IS NOT NULL AND julianday(public_expires_at) > julianday('now'))) ORDER BY created_at ASC LIMIT 1`).first()
+  const job = await c.env.DB.prepare(`SELECT id, original_filename, llm_source, llm_base_url, llm_model, encrypted_api_key_snapshot, api_key_snapshot_iv, owner_type, created_at, public_client_hash, public_ip_hash, public_expires_at, file_size_bytes, turnstile_verified, llm_credential_mode, target_language FROM jobs WHERE status = 'queued' AND deleted_at IS NULL AND (deferred_until IS NULL OR julianday(deferred_until) <= julianday('now')) AND (owner_type <> 'public' OR (public_expires_at IS NOT NULL AND julianday(public_expires_at) > julianday('now'))) ORDER BY created_at ASC LIMIT 1`).first()
   if (!job) return c.json({ job: null })
 
   let decryptedApiKey = null;
@@ -1867,6 +1867,11 @@ app.post('/agent/claim', async (c) => {
       job: {
         id: job.id,
         claimed_at: now,
+        // Trusted D1 lifetime metadata: only the private PC agent receives this.
+        // It must not invent a longer retention window for cached source paragraphs.
+        owner_type: job.owner_type,
+        created_at: job.created_at,
+        public_expires_at: job.public_expires_at,
         llm_settings: {
           source: job.llm_source,
           base_url: job.llm_base_url,
