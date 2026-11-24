@@ -1,10 +1,12 @@
 import os
 import fcntl
+import hashlib
 import glob
 import json
 import uuid
 import shutil
 import asyncio
+from contextlib import aclosing
 import logging
 import re
 import secrets
@@ -55,6 +57,7 @@ ACTIVE_JOB_IDS: set[str] = set()
 ACTIVE_JOB_DONE: dict[str, asyncio.Event] = {}
 CANCEL_REQUESTED: set[str] = set()
 CLAIM_IN_FLIGHT = False
+ACTIVE_UPLOAD_IDS: set[str] = set()
 
 
 DATA_DIR = "/data"
@@ -126,18 +129,71 @@ async def wake_agent():
     WAKE_EVENT.set()
     return Response("Waked", status_code=200)
 
+def deletion_fence_path(job_id: str) -> str:
+    # No filename, PDF, credential or raw job ID is retained here.
+    return os.path.join(UPLOAD_DIR, ".deleted", hashlib.sha256(job_id.encode()).hexdigest())
+
+def deletion_fenced(job_id: str) -> bool:
+    try:
+        os.lstat(deletion_fence_path(job_id))
+        return True
+    except FileNotFoundError:
+        return False
+
+def persist_deletion_fence(job_id: str) -> None:
+    path = deletion_fence_path(job_id)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    for directory_path in (directory, UPLOAD_DIR):
+        fd = os.open(directory_path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
 @app.put("/internal/files/{job_id}/input")
 async def put_input(job_id: str, request: Request):
     validate_job_id(job_id)
-    logger.info(f"received input upload: job_id={job_id}")
+    if deletion_fenced(job_id) or job_id in ACTIVE_JOB_IDS or job_id in ACTIVE_UPLOAD_IDS:
+        return JSONResponse({"error": "upload_not_allowed"}, status_code=409)
+    ACTIVE_UPLOAD_IDS.add(job_id)
     job_upload_dir = os.path.join(UPLOAD_DIR, job_id)
-    os.makedirs(job_upload_dir, exist_ok=True)
     input_path = os.path.join(job_upload_dir, "input.pdf")
-    
-    async with aiofiles.open(input_path, 'wb') as out_file:
-        async for chunk in request.stream():
-            await out_file.write(chunk)
-    return Response(status_code=200)
+    part_path = os.path.join(job_upload_dir, ".input.part")
+    try:
+        os.makedirs(job_upload_dir, exist_ok=True)
+        if os.path.lexists(input_path):
+            return JSONResponse({"error": "input_already_exists"}, status_code=409)
+        logger.info("received input upload: job_id=%s", job_id)
+        async with aiofiles.open(part_path, 'wb') as out_file:
+            async for chunk in request.stream():
+                if deletion_fenced(job_id):
+                    return JSONResponse({"error": "upload_cancelled"}, status_code=409)
+                await out_file.write(chunk)
+            await out_file.flush()
+            os.fsync(out_file.fileno())
+        # No await between the last fence check and atomic publication.
+        if deletion_fenced(job_id):
+            return JSONResponse({"error": "upload_cancelled"}, status_code=409)
+        os.replace(part_path, input_path)
+        fd = os.open(job_upload_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return Response(status_code=200)
+    finally:
+        try:
+            os.unlink(part_path)
+        except FileNotFoundError:
+            pass
+        finally:
+            ACTIVE_UPLOAD_IDS.discard(job_id)
 
 @app.get("/internal/jobs/{job_id}/log")
 async def get_log(job_id: str, offset: int = 0, limit: int = 65536):
@@ -213,6 +269,13 @@ async def delete_job(job_id: str):
     if CLAIM_IN_FLIGHT:
         CANCEL_REQUESTED.add(job_id)
         return JSONResponse({"error": "claim_in_flight"}, status_code=409)
+    try:
+        persist_deletion_fence(job_id)
+    except OSError:
+        logger.exception("Failed to persist private deletion fence")
+        return JSONResponse({"error": "deletion_fence_failed"}, status_code=503)
+    if job_id in ACTIVE_UPLOAD_IDS:
+        return JSONResponse({"error": "upload_active_cancellation_requested"}, status_code=409)
     if job_id in ACTIVE_JOB_IDS:
         CANCEL_REQUESTED.add(job_id)
         state = ROUTER_STATES.get(job_id)
@@ -312,18 +375,45 @@ async def run_job(job_id: str, llm_settings: dict = None):
     
     # Run async stream and log
     try:
-        async for event in do_translate_async_stream(settings, input_path):
-            with open(log_path, 'a') as f:
-                f.write(f"event: {event}\n")
+        async with aclosing(do_translate_async_stream(settings, input_path)) as events:
+            async for event in events:
+                if job_id in CANCEL_REQUESTED:
+                    break
+                with open(log_path, 'a') as f:
+                    f.write(f"event: {event}\n")
     except Exception as e:
         logger.exception(f"Job {job_id} failed")
         with open(log_path, 'a') as f:
             f.write(f"Exception: {str(e)}\n")
 
+async def run_manual_job(job_id: str):
+    try:
+        if job_id not in CANCEL_REQUESTED and not deletion_fenced(job_id):
+            await run_job(job_id)
+    finally:
+        ACTIVE_JOB_IDS.discard(job_id)
+        try:
+            if job_id in CANCEL_REQUESTED or deletion_fenced(job_id):
+                await delete_job(job_id)
+        finally:
+            done = ACTIVE_JOB_DONE.pop(job_id, None)
+            if done is not None:
+                done.set()
+
 @app.post("/internal/jobs/{job_id}/run")
 async def trigger_run(job_id: str, background_tasks: BackgroundTasks):
     validate_job_id(job_id)
-    background_tasks.add_task(run_job, job_id)
+    # This legacy path is only available in explicitly manual/test mode.
+    # Managed production work must enter through the durable D1 queue.
+    if os.environ.get("PC_AGENT_AUTOSTART") != "false":
+        return JSONResponse({"error": "managed_agent_enabled"}, status_code=409)
+    if (deletion_fenced(job_id) or job_id in ACTIVE_JOB_IDS
+            or job_id in ACTIVE_UPLOAD_IDS
+            or not os.path.isfile(os.path.join(UPLOAD_DIR, job_id, "input.pdf"))):
+        return JSONResponse({"error": "job_not_runnable"}, status_code=409)
+    ACTIVE_JOB_IDS.add(job_id)
+    ACTIVE_JOB_DONE[job_id] = asyncio.Event()
+    background_tasks.add_task(run_manual_job, job_id)
     return Response(status_code=202)
 
 async def agent_loop():

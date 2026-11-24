@@ -1311,7 +1311,7 @@ app.post('/jobs', async (c) => {
         encrypted_api_key_snapshot, api_key_snapshot_iv, api_key_key_version,
         owner_type, public_receipt_hash, public_client_hash, public_ip_hash,
         public_expires_at, file_size_bytes, turnstile_verified, llm_credential_mode, target_language, retention_exempt
-      ) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, 'uploading', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       id, uid || 'public_user', file.name,
       llm_source, llm_base_url, llm_model,
@@ -1371,22 +1371,31 @@ app.post('/jobs', async (c) => {
 
     // 2. Stream to PC Private API
     console.log("POST /jobs: forwarding input to private API", `/internal/files/${id}/input`)
-    const resp = await fetchPrivateApi(c.env, `/internal/files/${id}/input`, {
-      method: 'PUT',
-      body: file.stream(),
-      // @ts-ignore
-      duplex: 'half'
-    })
-    if (!resp.ok) {
-      const privateBody = await resp.text().catch(() => "");
-      console.error("POST /jobs: private API upload failed", {
-        status: resp.status,
-        statusText: resp.statusText,
-        body: privateBody,
+    let uploadStatus = 502;
+    let privateBody = "";
+    try {
+      const resp = await fetchPrivateApi(c.env, `/internal/files/${id}/input`, {
+        method: 'PUT',
+        body: file.stream(),
+        // @ts-ignore
+        duplex: 'half'
       });
-      // Update D1 to failed if upload fails, refund the quota reservation, and remove partial input.
+      uploadStatus = resp.status;
+      if (uploadStatus !== 200) privateBody = await resp.text().catch(() => "");
+    } catch (err) {
+      console.error("POST /jobs: private upload interrupted", err);
+    }
+
+    // Only a confirmed complete upload can become claimable. A deletion
+    // tombstone wins the race against both success and failure of the PUT.
+    const queued = uploadStatus === 200 && (await c.env.DB.prepare(
+      `UPDATE jobs SET status='queued', progress_phase='queued'
+        WHERE id=? AND status='uploading' AND deleted_at IS NULL`
+    ).bind(id).run()).meta.changes === 1;
+    if (!queued) {
       await c.env.DB.batch([
-        c.env.DB.prepare(`UPDATE jobs SET status = 'failed', error_message = 'Upload failed' WHERE id = ?`).bind(id),
+        c.env.DB.prepare(`UPDATE jobs SET status='deleting', progress_phase='deleting', error_message='Upload failed'
+          WHERE id=? AND status='uploading' AND deleted_at IS NULL`).bind(id),
         c.env.DB.prepare(`
           UPDATE usage_limits
           SET jobs_created = MAX(0, jobs_created - 1),
@@ -1394,13 +1403,18 @@ app.post('/jobs', async (c) => {
               updated_at = CURRENT_TIMESTAMP
           WHERE scope = ? AND subject_hash = ? AND day = ?
         `).bind(fileSizeBytes, limitScope, subjectHash, todayDate),
-      ])
+      ]);
       try {
-        await fetchPrivateApi(c.env, `/internal/files/${id}/delete`, { method: 'POST' });
+        const cleanup = await fetchPrivateApi(c.env, `/internal/files/${id}/delete`, { method: 'POST' });
+        if (cleanup.status === 200) {
+          await c.env.DB.prepare(`UPDATE jobs SET status='deleted', progress_phase='deleted', deleted_at=datetime('now')
+            WHERE id=? AND status='deleting' AND deleted_at IS NULL`).bind(id).run();
+        }
       } catch (cleanupError) {
         console.error("POST /jobs: failed to clean partial upload", cleanupError);
       }
-      return c.json({ error: 'private_api_upload_failed', status: resp.status, body: privateBody }, 502)
+      if (uploadStatus === 200) return c.json({error:'upload_cancelled'}, 409);
+      return c.json({ error: 'private_api_upload_failed', status: uploadStatus, body: privateBody }, 502);
     }
 
     if (ownerType === 'public') {
@@ -1792,6 +1806,14 @@ app.post('/agent/reconcile-deletions', async (c) => {
   }
   const workerId = body.worker_id.trim();
   const cursor = typeof body.cursor === 'string' && body.cursor.length <= 128 ? body.cursor : '';
+  // A Worker invocation may die after creating an uploading row. The same
+  // two-hour recovery bound as the translation lease prevents permanent
+  // orphaned inputs, without ever queueing an unconfirmed upload.
+  await c.env.DB.prepare(`UPDATE jobs SET status='deleting', progress_phase='deleting',
+    error_message='Upload abandoned before completion'
+    WHERE status='uploading' AND deleted_at IS NULL
+      AND (julianday(created_at) <= julianday('now', '-2 hours')
+        OR (owner_type='public' AND julianday(public_expires_at) <= julianday('now')))`).run();
   const { results } = await c.env.DB.prepare(
     `SELECT id FROM jobs WHERE status='deleting' AND deleted_at IS NULL
       AND (worker_id IS NULL OR worker_id=?) AND id > ?

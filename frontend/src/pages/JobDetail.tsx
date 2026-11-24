@@ -1,3 +1,4 @@
+import { jobStatusLabel } from '../jobLifecycle';
 import { createSignal, onMount, Show, onCleanup, createEffect } from 'solid-js';
 import { useParams, A } from '@solidjs/router';
 import { getJob, downloadJob, getJobAttempts, getPdfUrl } from '../api';
@@ -81,7 +82,7 @@ export default function JobDetail() {
             <div class="job-summary-status" data-testid="job-summary-status">
               <div style="color: var(--text-muted); font-size: 0.875rem;">ステータス</div>
               <div style="font-weight: 500;">
-                {job().status === 'queued' ? '待機中' : job().status === 'running' ? '変換中' : job().status === 'completed' || job().status === 'succeeded' ? '完了' : '失敗'}
+                {jobStatusLabel(job().status)}
               </div>
               <Show when={job().status === 'running' && job().progress_percent !== undefined && job().progress_percent !== null}>
                 <div style="margin-top: 8px; width: 100%; max-width: 200px; background: rgba(255,255,255,0.1); height: 8px; border-radius: 4px; overflow: hidden;">

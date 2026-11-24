@@ -1,3 +1,4 @@
+import { jobStatusLabel } from '../jobLifecycle';
 import { createSignal, onMount, onCleanup, For, Show, createEffect } from 'solid-js';
 import { getJobs, deleteJob, getPdfUrl } from '../api';
 import { A } from '@solidjs/router';
@@ -74,12 +75,12 @@ export default function JobList(props: { authReady?: boolean, user?: any, refres
               </div>
               <div class="job-status-cell" data-testid="job-status">
                 <span class="status-badge" style={`padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: bold; text-transform: uppercase; ${
-                  job.status === 'queued' ? 'background: rgba(156, 163, 175, 0.2); color: #9ca3af;' :
+                  ['queued', 'uploading', 'deleting'].includes(job.status) ? 'background: rgba(156, 163, 175, 0.2); color: #9ca3af;' :
                   job.status === 'running' ? 'background: rgba(59, 130, 246, 0.2); color: #60a5fa;' :
                   job.status === 'completed' || job.status === 'succeeded' ? 'background: rgba(16, 185, 129, 0.2); color: #34d399;' :
                   'background: rgba(239, 68, 68, 0.2); color: #f87171;'
                 }`}>
-                  {job.status === 'queued' ? '待機中' : job.status === 'running' ? '変換中' : job.status === 'completed' || job.status === 'succeeded' ? '完了' : '失敗'}
+                  {jobStatusLabel(job.status)}
                 </span>
                 <Show when={job.status === 'running' && job.progress_percent !== undefined && job.progress_percent !== null}>
                   <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">

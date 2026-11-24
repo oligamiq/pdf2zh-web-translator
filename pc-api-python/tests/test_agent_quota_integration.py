@@ -32,6 +32,157 @@ import router
 
 
 class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_delete_during_upload_blocks_ack_until_writer_exits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            job_id="synthetic_upload_delete"
+            entered=asyncio.Event()
+            release=asyncio.Event()
+            class Input:
+                async def stream(self):
+                    yield b"%PDF-1.4"
+                    entered.set()
+                    await release.wait()
+                    yield b"late contents"
+            with patch.object(main,"UPLOAD_DIR",str(root/"uploads")), \
+                 patch.object(main,"OUTPUT_DIR",str(root/"outputs")), \
+                 patch.object(main,"WORK_DIR",str(root/"work")), \
+                 patch.object(main,"LOG_DIR",str(root/"logs")), \
+                 patch.object(main,"purge_job_cache"):
+                upload=asyncio.create_task(main.put_input(job_id,Input()))
+                try:
+                    await asyncio.wait_for(entered.wait(),timeout=2)
+                    self.assertFalse((root/"uploads"/job_id/"input.pdf").exists(),
+                                     "incomplete input must not be published")
+                    deletion=await main.delete_job(job_id)
+                    self.assertEqual(deletion.status_code,409)
+                    release.set()
+                    result=await asyncio.wait_for(upload,timeout=2)
+                    self.assertEqual(result.status_code,409)
+                    self.assertEqual((await main.delete_job(job_id)).status_code,200)
+                    self.assertFalse((root/"uploads"/job_id).exists())
+                finally:
+                    release.set()
+                    if not upload.done():
+                        upload.cancel()
+                        with contextlib.suppress(asyncio.CancelledError): await upload
+
+    async def test_delayed_upload_cannot_recreate_a_deleted_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            job_id="synthetic_late_upload"
+            class Input:
+                async def stream(self):
+                    yield b"%PDF-1.4 private synthetic"
+            with patch.object(main,"UPLOAD_DIR",str(root/"uploads")), \
+                 patch.object(main,"OUTPUT_DIR",str(root/"outputs")), \
+                 patch.object(main,"WORK_DIR",str(root/"work")), \
+                 patch.object(main,"LOG_DIR",str(root/"logs")), \
+                 patch.object(main,"purge_job_cache"):
+                self.assertEqual((await main.delete_job(job_id)).status_code,200)
+                self.assertEqual((await main.put_input(job_id,Input())).status_code,409)
+                self.assertFalse((root/"uploads"/job_id).exists())
+
+    async def test_manual_run_cannot_bypass_managed_job_or_deletion_fence(self):
+        from fastapi import BackgroundTasks
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            job_id="synthetic_manual_run"
+            input_path=root/"uploads"/job_id/"input.pdf"
+            input_path.parent.mkdir(parents=True)
+            input_path.write_bytes(b"%PDF-1.4")
+            with patch.object(main,"UPLOAD_DIR",str(root/"uploads")), \
+                 patch.object(main,"OUTPUT_DIR",str(root/"outputs")), \
+                 patch.object(main,"WORK_DIR",str(root/"work")), \
+                 patch.object(main,"LOG_DIR",str(root/"logs")), \
+                 patch.object(main,"purge_job_cache"), \
+                 patch.dict(os.environ,{"PC_AGENT_AUTOSTART":"true"}):
+                bg=BackgroundTasks()
+                response=await main.trigger_run(job_id,bg)
+                self.assertEqual(response.status_code,409)
+                self.assertEqual(len(bg.tasks),0)
+                with patch.dict(os.environ,{"PC_AGENT_AUTOSTART":"false"}):
+                    self.assertEqual((await main.delete_job(job_id)).status_code,200)
+                    response=await main.trigger_run(job_id,bg)
+                    self.assertEqual(response.status_code,409)
+                    self.assertEqual(len(bg.tasks),0)
+
+    async def test_manual_run_registers_writer_before_background_task(self):
+        from fastapi import BackgroundTasks
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            job_id="synthetic_manual_registered"
+            input_path=root/"uploads"/job_id/"input.pdf"
+            input_path.parent.mkdir(parents=True)
+            input_path.write_bytes(b"%PDF-1.4")
+            with patch.object(main,"UPLOAD_DIR",str(root/"uploads")), \
+                 patch.object(main,"OUTPUT_DIR",str(root/"outputs")), \
+                 patch.object(main,"WORK_DIR",str(root/"work")), \
+                 patch.object(main,"LOG_DIR",str(root/"logs")), \
+                 patch.object(main,"purge_job_cache"), \
+                 patch.object(main,"run_job",new_callable=__import__("unittest.mock",fromlist=["AsyncMock"]).AsyncMock) as run, \
+                 patch.dict(os.environ,{"PC_AGENT_AUTOSTART":"false"}):
+                bg=BackgroundTasks()
+                self.assertEqual((await main.trigger_run(job_id,bg)).status_code,202)
+                self.assertIn(job_id,main.ACTIVE_JOB_IDS)
+                main.CANCEL_REQUESTED.add(job_id)
+                try:
+                    await bg()
+                    run.assert_not_awaited()
+                    self.assertNotIn(job_id,main.ACTIVE_JOB_IDS)
+                    self.assertFalse(input_path.exists())
+                finally:
+                    main.ACTIVE_JOB_IDS.discard(job_id)
+                    main.ACTIVE_JOB_DONE.pop(job_id,None)
+                    main.CANCEL_REQUESTED.discard(job_id)
+
+    async def test_killed_upload_process_recovers_and_fences_late_replay(self):
+        import subprocess
+        import select
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            code=(
+                "import asyncio,sys,types; from pathlib import Path\n"
+                "sys.path.insert(0,sys.argv[1]); root=Path(sys.argv[2])\n"
+                "pkg=types.ModuleType('pdf2zh_next'); high=types.ModuleType('pdf2zh_next.high_level')\n"
+                "high.SettingsModel=lambda **kw: None; high.do_translate_async_stream=lambda *a: None\n"
+                "sys.modules['pdf2zh_next']=pkg; sys.modules['pdf2zh_next.high_level']=high\n"
+                "import main\n"
+                "main.UPLOAD_DIR=str(root/'uploads'); main.OUTPUT_DIR=str(root/'outputs')\n"
+                "main.WORK_DIR=str(root/'work'); main.LOG_DIR=str(root/'logs')\n"
+                "main.ENGINE_CACHE_DB=root/'cache.db'; main.JOB_CACHE_ARCHIVE_DIR=root/'archives'\n"
+                "class Input:\n"
+                " async def stream(self):\n"
+                "  yield b'%PDF-1.4 synthetic'\n"
+                "  if sys.argv[3]=='crash':\n"
+                "   print('upload-in-flight',flush=True); await asyncio.Event().wait()\n"
+                "async def run():\n"
+                " if sys.argv[3]=='crash': await main.put_input('synthetic_crash',Input())\n"
+                " elif sys.argv[3]=='cleanup': print((await main.delete_job('synthetic_crash')).status_code)\n"
+                " else: print((await main.put_input('synthetic_crash',Input())).status_code)\n"
+                "asyncio.run(run())\n"
+            )
+            base=[sys.executable,"-u","-c",code,str(Path(main.__file__).parent),tmp]
+            child=subprocess.Popen(base+["crash"],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            try:
+                ready,_,_=select.select([child.stdout],[],[],5)
+                self.assertTrue(ready,"child did not reach interrupted-upload point")
+                self.assertEqual(child.stdout.readline().strip(),"upload-in-flight")
+                self.assertTrue((root/"uploads"/"synthetic_crash"/".input.part").exists())
+                self.assertFalse((root/"uploads"/"synthetic_crash"/"input.pdf").exists())
+                child.kill()
+                child.wait(timeout=5)
+            finally:
+                if child.poll() is None: child.kill()
+                child.communicate(timeout=5)
+            cleanup=subprocess.run(base+["cleanup"],capture_output=True,text=True,timeout=5)
+            self.assertEqual(cleanup.returncode,0,cleanup.stderr)
+            self.assertEqual(cleanup.stdout.strip(),"200")
+            replay=subprocess.run(base+["replay"],capture_output=True,text=True,timeout=5)
+            self.assertEqual(replay.returncode,0,replay.stderr)
+            self.assertEqual(replay.stdout.strip(),"409")
+            self.assertFalse((root/"uploads"/"synthetic_crash").exists())
+
     async def test_pc_writer_lock_rejects_second_process_on_same_storage(self):
         import subprocess
         import fcntl

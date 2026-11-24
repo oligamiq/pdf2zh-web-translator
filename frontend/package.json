@@ -17,7 +17,7 @@
     "check:prod-bundle": "node ../scripts/assert-no-e2e-markers.mjs && node ../scripts/assert-public-pages-clean.mjs && node ../scripts/assert-static-head-metadata.mjs && node ../scripts/assert-production-runtime-config.mjs",
     "deploy:prod": "npm run build && npm run check:prod-bundle && npx wrangler pages deploy dist --project-name pdftr --branch main",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run typecheck"
+    "test": "npm run typecheck && node --test unit/jobLifecycle.test.mjs"
   },
   "dependencies": {
     "@solidjs/meta": "^0.29.4",

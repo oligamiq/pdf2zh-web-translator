@@ -1,3 +1,4 @@
+import { deletionConfirmed } from './jobLifecycle';
 import { currentUser, setCurrentUser } from './authState';
 
 const PRODUCTION_API_BASE_URL = 'https://pdftr.oligami.workers.dev';
@@ -229,9 +230,12 @@ export async function deleteJob(id: string) {
   const publicJobs = readPublicJobs();
   const receipt = publicJobs[id];
   if (receipt) {
-    const res = await apiFetch(`/public/jobs/${id}?receipt=${encodeURIComponent(receipt)}`, { method: 'DELETE' }).then(r => r.json());
-    delete publicJobs[id];
-    writePublicJobs(publicJobs);
+    const response = await apiFetch(`/public/jobs/${id}?receipt=${encodeURIComponent(receipt)}`, { method: 'DELETE' });
+    const res = await response.json();
+    if (deletionConfirmed(response.status, res)) {
+      delete publicJobs[id];
+      writePublicJobs(publicJobs);
+    }
     return res;
   }
   return apiFetch(`/jobs/${id}`, { method: 'DELETE' }).then(r => r.json());

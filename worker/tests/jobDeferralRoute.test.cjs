@@ -14,9 +14,10 @@ async function makeWorker() {
   return (await import(pathToFileURL(outfile).href + '?test=' + Date.now())).default;
 }
 
-function createDB() {
+function createDB(full = false) {
   const sqlite = new DatabaseSync(':memory:');
-  sqlite.exec(`
+  if(full) sqlite.exec(fs.readFileSync(path.resolve(__dirname,"../schema.sql"),"utf8"));
+  else sqlite.exec(`
     CREATE TABLE jobs (
       id TEXT PRIMARY KEY, user_id TEXT, original_filename TEXT, llm_source TEXT, llm_base_url TEXT,
       llm_model TEXT, encrypted_api_key_snapshot TEXT, api_key_snapshot_iv TEXT,
@@ -246,5 +247,71 @@ test('authenticated agent reconciles durable deletion tombstones after disconnec
  assert.equal(calls.filter(id=>id==='pending').length,2);
  assert.equal(calls.filter(id=>id==='expired').length,1);
  assert.ok(!calls.includes('other_agent')&&!calls.includes('running'));
+ sqlite.close();
+});
+
+test('POST jobs never exposes a claimable partial upload and preserves deletion on upload failure', async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB(true);
+ sqlite.prepare("INSERT INTO user_api_providers(id,user_id,display_name,provider_type,base_url,model,priority,enabled) VALUES('provider','mock-user-123','Synthetic','openai_compatible','https://synthetic.invalid/v1','test',1,1)").run();
+ const observed=[];
+ let mode='success', jobId;
+ const env={DB:db,AUTH_MODE:'mock',FIREBASE_PROJECT_ID:'test-project',AGENT_TOKEN:'agent-secret',
+  PC_API_VPC:{fetch:async(request)=>{
+   const url=new URL(request.url);
+   if(request.method==='PUT'){
+    jobId=url.pathname.split('/')[3];
+    observed.push(sqlite.prepare('SELECT status FROM jobs WHERE id=?').get(jobId).status);
+    if(mode==='success'){
+     const claim=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'agent-a'}),env,{});
+     observed.push((await claim.json()).job);
+     return new Response(null,{status:200});
+    }
+    if(mode==='disconnect') throw new Error('synthetic upstream disconnect');
+    const deletion=await worker.fetch(new Request('https://pdftr.oligami.workers.dev/jobs/'+jobId,
+     {method:'DELETE',headers:{Authorization:'Bearer mock-test'}}),env,{});
+    assert.equal(deletion.status,202);
+    return new Response(null,{status:409});
+   }
+   if(url.pathname.endsWith('/delete')) return new Response(null,{status:mode==='race'?409:200});
+   return new Response(null,{status:200});
+  }}};
+ const post=()=>{
+  const body=new FormData();body.set('pdf',new Blob(['%PDF-1.4\nsynthetic'],{type:'application/pdf'}),'synthetic.pdf');
+  return worker.fetch(new Request('https://pdftr.oligami.workers.dev/jobs',{method:'POST',headers:{Authorization:'Bearer mock-test'},body}),env,{waitUntil(){}});
+ };
+ const success=await post();
+ assert.equal(success.status,200,await success.clone().text());
+ assert.deepEqual(observed,['uploading',null]);
+ assert.equal(sqlite.prepare('SELECT status FROM jobs WHERE id=?').get(jobId).status,'queued');
+ sqlite.prepare("UPDATE jobs SET status='completed' WHERE id=?").run(jobId);
+ mode='race';
+ const failed=await post();
+ assert.equal(failed.status,502,await failed.clone().text());
+ assert.equal(sqlite.prepare('SELECT status FROM jobs WHERE id=?').get(jobId).status,'deleting');
+ mode='disconnect';
+ const lost=await post();
+ assert.equal(lost.status,502,await lost.clone().text());
+ assert.equal(sqlite.prepare('SELECT status FROM jobs WHERE id=?').get(jobId).status,'deleted');
+ assert.equal(sqlite.prepare('SELECT jobs_created FROM usage_limits').get().jobs_created,1);
+ sqlite.close();
+});
+
+test('agent cleans abandoned uploading rows without claiming or deleting a fresh upload',async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB(true);
+ const deleted=[];
+ const env={DB:db,AGENT_TOKEN:'agent-secret',PC_API_VPC:{fetch:async(request)=>{
+   deleted.push(new URL(request.url).pathname.split('/')[3]);
+   return new Response(null,{status:200});
+ }}};
+ for(const [id,age] of [['abandoned','-3 hours'],['fresh','-1 minute']]){
+  sqlite.prepare("INSERT INTO jobs(id,user_id,original_filename,status,created_at) VALUES(?,'synthetic','fake.pdf','uploading',datetime('now',?))").run(id,age);
+ }
+ const response=await worker.fetch(req('/agent/reconcile-deletions','agent-secret',{worker_id:'agent-a'}),env,{});
+ assert.equal(response.status,200);
+ assert.deepEqual(deleted,['abandoned']);
+ assert.equal(sqlite.prepare("SELECT status FROM jobs WHERE id='abandoned'").get().status,'deleted');
+ assert.equal(sqlite.prepare("SELECT status FROM jobs WHERE id='fresh'").get().status,'uploading');
+ const claim=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'agent-a'}),env,{});
+ assert.equal((await claim.json()).job,null);
  sqlite.close();
 });
