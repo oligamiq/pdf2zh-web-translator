@@ -11,7 +11,7 @@ from starlette.requests import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from quota_defer import quota_retry_after_seconds, is_gemini_gateway_route, quota_wait_for_state, request_quota_deferral
+from quota_defer import quota_retry_after_seconds, is_gemini_gateway_route, quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
 import router
 
 
@@ -32,6 +32,43 @@ def asgi_request(payload):
         "query_string": b"",
         "scheme": "http", "server": ("127.0.0.1", 8081),
     }, receive)
+
+
+class RouterCacheScopeTests(unittest.TestCase):
+    def test_translation_cache_key_stable_only_within_one_job(self):
+        first=router_cache_model("job-alpha")
+        self.assertEqual(first,router_cache_model("job-alpha"))
+        self.assertNotEqual(first,router_cache_model("job-beta"))
+        self.assertLessEqual(len(first),20)
+        self.assertRegex(first,r"^route-[0-9a-f]{14}$")
+        self.assertNotIn("job-alpha",first)
+
+
+class GeminiFailureAccountingTests(unittest.TestCase):
+    def test_counts_failed_gemini_segments_even_after_success(self):
+        state={
+            "providers":[
+                {"id":"gemini","base_url":"https://pdftr.oligami.workers.dev/internal/gemini/v1","provider_type":"openai_compatible"},
+                {"id":"other","base_url":"https://other.example/v1","provider_type":"openai_compatible"},
+            ],
+            "stats":{
+                "gemini":{"failure_count":2,"success_count":31,"last_http_status":200},
+                "other":{"failure_count":7,"success_count":0},
+            },
+        }
+        self.assertEqual(gemini_failed_segment_count(state,router_used=True),2)
+        self.assertEqual(gemini_failed_segment_count(state,router_used=False),0)
+
+    def test_non_gateway_and_invalid_stats_do_not_trigger_gemini_failure(self):
+        cases=[
+            None,{},{"providers":[],"stats":{}},
+            {"providers":[{"id":"other","base_url":"https://other.example/v1"}],"stats":{"other":{"failure_count":15}}},
+            {"providers":[{"id":"g","base_url":"https://pdftr.oligami.workers.dev/internal/gemini/v1"}],"stats":{"g":{"failure_count":-1}}},
+            {"providers":[{"id":"g","base_url":"https://pdftr.oligami.workers.dev/internal/gemini/v1"}],"stats":{"g":{"failure_count":"3"}}},
+        ]
+        for state in cases:
+            with self.subTest(state=state):
+                self.assertEqual(gemini_failed_segment_count(state,router_used=True),0)
 
 
 class QuotaDeferTests(unittest.TestCase):
@@ -89,14 +126,45 @@ class QuotaDeferTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_success_clears_outdated_quota_pause_marker(self):
+    def test_followup_segment_after_quota_failure_is_rejected_without_another_provider_call(self):
+        async def run():
+            calls=[]
+            real_client=httpx.AsyncClient
+            def transport(request):
+                calls.append(str(request.url))
+                return httpx.Response(200, json={"choices": [{"message": {"content": "訳文"}}]}, request=request)
+            def new_client(*a, **kw):
+                return real_client(transport=httpx.MockTransport(transport), **kw)
+            router.ROUTER_STATES["example"]={
+                "token":"test-token", "providers":[
+                    {"id":"gateway", "base_url":"https://pdftr.oligami.workers.dev/internal/gemini/v1",
+                     "api_key":"opaque", "model":"gemini-3.1-flash-lite"},
+                ], "stats":{}, "consecutive_router_failures":1,
+                "quota_defer_seconds":1800,
+            }
+            try:
+                with patch.object(router, "is_public_provider_url", return_value=True), patch.object(router.httpx,"AsyncClient",new_client):
+                    response=await router.handle_router_request("example",asgi_request({
+                      "model":"router","stream":False,"messages":[{"role":"user","content":"Translate"}]
+                    }),"test-token")
+                self.assertEqual(response.status_code,429)
+                self.assertEqual(response.headers.get("Retry-After"),"1800")
+                self.assertEqual(calls,[])
+                self.assertEqual(router.ROUTER_STATES["example"]["quota_defer_seconds"],1800)
+            finally:
+                router.ROUTER_STATES.pop("example",None)
+        asyncio.run(run())
+
+    def test_late_segment_success_must_not_clear_prior_quota_exhaustion(self):
         async def run():
             real_client = httpx.AsyncClient
 
+            def respond_success_after_parallel_429(request):
+                router.ROUTER_STATES["example"]["quota_defer_seconds"] = 900
+                return httpx.Response(200, json={"choices": [{"message": {"content": "訳文"}}]}, request=request)
+
             def new_client(*a, **kw):
-                return real_client(transport=httpx.MockTransport(
-                    lambda request: httpx.Response(200, json={"choices": [{"message": {"content": "訳文"}}]},
-                                                   request=request)), **kw)
+                return real_client(transport=httpx.MockTransport(respond_success_after_parallel_429), **kw)
 
             async def allow_url(_url):
                 return True
@@ -105,14 +173,14 @@ class QuotaDeferTests(unittest.TestCase):
                 "token": "test-token",
                 "providers": [{"id": "gateway", "base_url": "https://pdftr.oligami.workers.dev/internal/gemini/v1",
                                "api_key": "opaque", "model": "gemini-3.1-flash-lite"}],
-                "stats": {}, "consecutive_router_failures": 1, "quota_defer_seconds": 900
+                "stats": {}, "consecutive_router_failures": 1
             }
             try:
                 with patch.object(router, "is_public_provider_url", allow_url), patch.object(router.httpx, "AsyncClient", new_client):
                     reply = await router.handle_router_request("example", asgi_request({"model": "router", "stream": False,
                         "messages": [{"role": "user", "content": "Translate"}]}), "test-token")
                 self.assertEqual(reply.status_code, 200)
-                self.assertNotIn("quota_defer_seconds", router.ROUTER_STATES["example"])
+                self.assertEqual(router.ROUTER_STATES["example"]["quota_defer_seconds"], 900)
             finally:
                 router.ROUTER_STATES.pop("example", None)
 

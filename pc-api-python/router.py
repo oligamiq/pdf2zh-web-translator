@@ -44,7 +44,17 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
     providers = state.get("providers", [])
     if not providers:
         return Response("No enabled providers found for job", status_code=400)
-        
+
+    # pdf2zh-next can run many translation units concurrently. Once ANY unit
+    # receives a Gemini Free 429, stop issuing new calls in this job attempt.
+    # Results from requests already in flight must not clear this marker.
+    quota_wait = state.get("quota_defer_seconds")
+    if type(quota_wait) is int and 60 <= quota_wait <= 604800:
+        return Response(
+            "Gemini Free capacity exhausted", status_code=429,
+            headers={"Retry-After": str(quota_wait)},
+        )
+
     req_body = await request.body()
     headers = dict(request.headers)
     headers.pop("host", None)
@@ -151,8 +161,8 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
             
             if not is_stream:
                 stats["success_count"] += 1
+                # Keep a quota error observed by another in-flight segment.
                 state["consecutive_router_failures"] = 0
-                state.pop("quota_defer_seconds", None)
                 body_bytes = resp.content
                 await client.aclose()
                 return Response(
@@ -173,8 +183,8 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
                     raise
                 finally:
                     if stream_success:
+                        # Streaming success cannot undo a concurrent segment's 429.
                         stats["success_count"] += 1
-                        state.pop("quota_defer_seconds", None)
                     await resp.aclose()
                     await client.aclose()
                     

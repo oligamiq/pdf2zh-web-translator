@@ -76,3 +76,47 @@ async def request_quota_deferral(client, worker_api: str, agent_token: str,
     if not isinstance(body, dict) or body.get("ok") is not True or body.get("status") != "queued":
         raise RuntimeError("Worker quota defer was not acknowledged")
     return body
+
+
+def gemini_failed_segment_count(state: dict | None, *, router_used: bool) -> int:
+    """Count all failed request attempts for the protected PDFTR Gemini gateway.
+
+    The backend may report `finish` and generate a PDF despite untranslated
+    segments. A later success does not cancel any earlier failed segment.
+    Count only the dedicated Gemini route; preserve other providers' semantics.
+    """
+    if not router_used or not isinstance(state, dict):
+        return 0
+    providers = state.get("providers")
+    stats = state.get("stats")
+    if not isinstance(providers, list) or not isinstance(stats, dict):
+        return 0
+    count = 0
+    for provider in providers:
+        if not isinstance(provider, dict):
+            continue
+        if not is_gemini_gateway_route(provider.get("base_url")):
+            continue
+        provider_stats = stats.get(provider.get("id"))
+        if not isinstance(provider_stats, dict):
+            continue
+        failures = provider_stats.get("failure_count")
+        if type(failures) is int and failures > 0:
+            count += failures
+    return count
+
+
+def router_cache_model(job_id: str) -> str:
+    """Isolate cached PDF translation paragraphs by stable opaque job identity.
+
+    pdf2zh-next uses its OpenAI-compatible model setting in the SQLite cache
+    key. The local router replaces the request's model with the real provider
+    model before sending upstream, so this identifier is never the provider
+    selection. This prevents text cached for one user/job from being reused
+    as the result for another user's document.
+    """
+    import hashlib
+
+    if not isinstance(job_id, str) or not job_id:
+        raise ValueError("Invalid job ID for translation cache")
+    return "route-" + hashlib.sha256(job_id.encode("utf-8")).hexdigest()[:14]

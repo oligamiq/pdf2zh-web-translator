@@ -21,7 +21,7 @@ import aiofiles
 from pdf2zh_next.high_level import do_translate_async_stream, SettingsModel
 import math
 from router import handle_router_request, ROUTER_STATES
-from quota_defer import quota_wait_for_state, request_quota_deferral
+from quota_defer import quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
 
 app = FastAPI()
 
@@ -492,7 +492,7 @@ async def agent_loop():
                                     engines_to_try.append({
                                         "engine_config": {
                                             "translate_engine_type": "OpenAICompatible",
-                                            "openai_compatible_model": "router",
+                                            "openai_compatible_model": router_cache_model(job_id),
                                             "openai_compatible_base_url": f"{os.environ.get('PC_API_INTERNAL_BASE_URL', 'http://127.0.0.1:8081')}/router/{job_id}/v1",
                                             "openai_compatible_api_key": router_token
                                         },
@@ -541,6 +541,7 @@ async def agent_loop():
                                 "running",
                             )
                             stream_started = False
+                            finish_received = False
 
                             engine_type_val = translate_engine_settings.get("translate_engine_type")
                             route_val = 'router' if engine_type_val == 'OpenAICompatible' else 'pdf2zh_native'
@@ -578,8 +579,17 @@ async def agent_loop():
                                         phase = event.get("phase", "processing")
 
                                         if ev_type == "finish":
-                                            percent = 100
-                                            phase = "completed"
+                                            finish_received = True
+                                            current_state = ROUTER_STATES.get(job_id, {})
+                                            if (quota_wait_for_state(current_state, router_used=router_used_val) is not None
+                                                    or gemini_failed_segment_count(current_state, router_used=router_used_val) > 0):
+                                                # pdf2zh-next can report finish even when
+                                                # earlier segment translations silently failed.
+                                                percent = min(99.0, last_progress_percent)
+                                                phase = "processing"
+                                            else:
+                                                percent = 100
+                                                phase = "completed"
 
                                         now_t = asyncio.get_event_loop().time()
                                         if ev_type == "finish" or now_t - last_progress_time > 0.5 or percent > last_progress_percent:
@@ -596,6 +606,16 @@ async def agent_loop():
                                 state = ROUTER_STATES.get(job_id, {})
                                 if quota_wait_for_state(state, router_used=router_used_val) is not None:
                                     raise RuntimeError("Gemini Free quota wait required")
+                                if not finish_received:
+                                    raise RuntimeError("Translation engine ended without a finish event")
+                                if gemini_failed_segment_count(state, router_used=router_used_val) > 0:
+                                    # pdf2zh-next may still emit finish and write partial PDFs
+                                    # after some individual Gemini requests returned 4xx/5xx.
+                                    # An unrelated later success is not evidence those
+                                    # untranslated units were recovered.
+                                    raise RuntimeError(
+                                        "Gemini translation requests failed; refusing incomplete PDF"
+                                    )
                                 if router_used_val and state.get("consecutive_router_failures", 0) >= 3:
                                     raise RuntimeError("Router exhausted providers repeatedly during translation")
 
