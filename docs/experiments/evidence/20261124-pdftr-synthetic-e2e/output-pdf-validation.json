@@ -1,0 +1,79 @@
+[
+  {
+    "trial": "2page-clean",
+    "run": "run1",
+    "kind": "mono",
+    "input": "synthetic-only",
+    "pages": 2,
+    "file_size_bytes": 599927,
+    "pdf_sha256": "d9c5a2ea3ea5791c246378cd88d87c3e2d6f4c9e0404ce846cb593c13373af7c",
+    "extracted_text_bytes": 37596,
+    "japanese_test_marker_count": 29
+  },
+  {
+    "trial": "2page-clean",
+    "run": "run2",
+    "kind": "mono",
+    "input": "synthetic-only",
+    "pages": 2,
+    "file_size_bytes": 599927,
+    "pdf_sha256": "76b0dd5de9ec317af63342906e8de149044d6c3b5cd14e50dc9267b850032989",
+    "extracted_text_bytes": 37596,
+    "japanese_test_marker_count": 29
+  },
+  {
+    "trial": "10page-clean",
+    "run": "run1",
+    "kind": "mono",
+    "input": "synthetic-only",
+    "pages": 10,
+    "file_size_bytes": 1770720,
+    "pdf_sha256": "dc9e9fe6361cdb5778066100fde0e2bf3bc8878b0f5a243add122124e815cfca",
+    "extracted_text_bytes": 183872,
+    "japanese_test_marker_count": 141
+  },
+  {
+    "trial": "10page-clean",
+    "run": "run2",
+    "kind": "mono",
+    "input": "synthetic-only",
+    "pages": 10,
+    "file_size_bytes": 1770720,
+    "pdf_sha256": "4b34bd6038978af3be04939293b9ad52fc686866a13201b79e72fffb6392adb9",
+    "extracted_text_bytes": 183872,
+    "japanese_test_marker_count": 141
+  },
+  {
+    "trial": "2page-injected-400",
+    "run": "run1",
+    "kind": "mono",
+    "input": "synthetic-only",
+    "pages": 2,
+    "file_size_bytes": 287629,
+    "pdf_sha256": "4a57a861ea7c770549c4911e0ef0e376e79554da1b479161b2d3e8e314d2f734",
+    "extracted_text_bytes": 14557,
+    "japanese_test_marker_count": 9
+  },
+  {
+    "trial": "2page-injected-400",
+    "run": "run2",
+    "kind": "mono",
+    "input": "synthetic-only",
+    "pages": 2,
+    "file_size_bytes": 599928,
+    "pdf_sha256": "94be67419778c786aa727339b8961a38df454179f25e5190a6c2349728adcee3",
+    "extracted_text_bytes": 37596,
+    "japanese_test_marker_count": 29
+  },
+  {
+    "trial": "2page-injected-400",
+    "run": "run3",
+    "kind": "mono",
+    "input": "synthetic-only",
+    "pages": 2,
+    "file_size_bytes": 599928,
+    "pdf_sha256": "35e01f4339e431dcad7afd8dbc79668884fcd4a3843d066de54ef44944dce73d",
+    "extracted_text_bytes": 37596,
+    "japanese_test_marker_count": 29
+  }
+]

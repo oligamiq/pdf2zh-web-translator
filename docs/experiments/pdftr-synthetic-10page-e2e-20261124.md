@@ -19,6 +19,7 @@ Date: 2026-11-24 JST. Scope: investigation following user request `Continue`, re
 | 10-page, separate Python process same HOME/cache | 2 | 33.19 | Valid 10p mono and 10p dual PDF |
 
 - 2-page SQLite `pdf2zh_next/cache.v1.db`: 35 cached translation rows; 10-page: 92 rows. On the **first** 10-page run, engine itself reported 260 internal translation calls, 124 cache hits, because the synthetic paragraphs deliberately repeat. The 137 mock HTTP requests also include preflight short `Hello` prompts. These results are **not a general per-10-page API budget** for unique real papers: previous planning estimate 100–200 calls/10p must be checked against realistic data.
+- Timing comparisons between the initial 2-page run (qps/pool=2) and 10-page run (qps/pool=4) should not be interpreted as normalized throughput. Both ran on the same isolated host, but settings differ.
 - The persisted cache at `Path.home() / '.cache/pdf2zh_next/cache.v1.db'` stores plaintext `original_text` and `translation` in SQLite, keyed by translator name + language/model/prompt settings + source text. Cache lookup is stable across independent Python processes with the same HOME.
 - Existing Docker Compose **mounts only `${HDD_BASE}/data:/data`**, not the container's root HOME cache; container recreation currently does not promise retention. Do **not** naively mount a single global plaintext cache without a per-job/user privacy and expiration plan. User-visible guest retention is 24h.
 - Staged PC agent model value now uses `route-` + first 14 hex chars of SHA256(job ID) as the pdf2zh cache model key. The local router replaces request `model` with the real provider model before forwarding, so cached translations stay isolated **between job IDs** while deterministic within a given job across reruns. This does not yet address on-disk privacy/purge or container replacement.
@@ -54,7 +55,7 @@ Two-page input, first run of fresh mock instance responds HTTP400 to all request
    `PDFTR_MOCK_TEST_PDF=/tmp/pdftr-qa-10pages.pdf PDFTR_MOCK_TEST_ROOT=/tmp/pdftr-qa-10pages-run PDFTR_MOCK_TEST_PYTHON=/path/to/isolated/py312/bin/python PDFTR_MOCK_TEST_RUNS=2 /path/to/isolated/py312/bin/python scripts/test_pdftr_synthetic_e2e.py`
 4. Review `summary.json`, individual `runN.log`, `pdfinfo` and `pdftotext`. Never pass a user's PDF; harness rejects documents without the exact synthetic title+author marker.
 
-Evidence generated (temporary Xubuntu paths, not copied into Git): `/tmp/pdftr-e2e-smoke-20261124/summary.json`, `/tmp/pdftr-e2e-10page-20261124/summary.json`, `/tmp/pdftr-e2e-interrupt-2page-20261124/summary.json`, and corresponding orchestrator logs `/tmp/pdftr-e2e-*-orchestrator-20261124.log`.
+Raw **durable Git evidence** is in `docs/experiments/evidence/20261124-pdftr-synthetic-e2e/`: three exact mock `summary.json` copies, three orchestrator logs, and `output-pdf-validation.json` with hashes, page counts, text sizes and known synthetic Japanese test marker counts. The following additional temporary paths held the full test outputs: `/tmp/pdftr-e2e-smoke-20261124/summary.json`, `/tmp/pdftr-e2e-10page-20261124/summary.json`, `/tmp/pdftr-e2e-interrupt-2page-20261124/summary.json`, and corresponding orchestrator logs `/tmp/pdftr-e2e-*-orchestrator-20261124.log`.
 
 ## Remaining work / no false completion claim
 

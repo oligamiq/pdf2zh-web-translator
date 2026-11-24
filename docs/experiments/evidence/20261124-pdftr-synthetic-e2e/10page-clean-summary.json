@@ -1,0 +1,62 @@
+{
+  "runs": [
+    {
+      "run": 1,
+      "rc": 0,
+      "api_calls": 137,
+      "elapsed_seconds": 69.25,
+      "pdf_outputs": [
+        "/tmp/pdftr-e2e-10page-20261124/run1/pdftr-synthetic-10page-20261124.no_watermark.ja.dual.pdf",
+        "/tmp/pdftr-e2e-10page-20261124/run1/pdftr-synthetic-10page-20261124.no_watermark.ja.mono.pdf"
+      ]
+    },
+    {
+      "run": 2,
+      "rc": 0,
+      "api_calls": 2,
+      "elapsed_seconds": 33.19,
+      "pdf_outputs": [
+        "/tmp/pdftr-e2e-10page-20261124/run2/pdftr-synthetic-10page-20261124.no_watermark.ja.dual.pdf",
+        "/tmp/pdftr-e2e-10page-20261124/run2/pdftr-synthetic-10page-20261124.no_watermark.ja.mono.pdf"
+      ]
+    }
+  ],
+  "samples": [
+    {
+      "n": 1,
+      "model": "synthetic-e2e-model",
+      "input_length": 5,
+      "start": "Hello"
+    },
+    {
+      "n": 2,
+      "model": "synthetic-e2e-model",
+      "input_length": 5,
+      "start": "Hello"
+    },
+    {
+      "n": 3,
+      "model": "synthetic-e2e-model",
+      "input_length": 2203,
+      "start": "You are a professional ja native translator who needs to fluently translate text into ja.\n\nFollow all rules strictly.\n\n## Structure Rules\n1. Keep **the same num"
+    },
+    {
+      "n": 4,
+      "model": "synthetic-e2e-model",
+      "input_length": 2204,
+      "start": "You are a professional ja native translator who needs to fluently translate text into ja.\n\nFollow all rules strictly.\n\n## Structure Rules\n1. Keep **the same num"
+    },
+    {
+      "n": 5,
+      "model": "synthetic-e2e-model",
+      "input_length": 2203,
+      "start": "You are a professional ja native translator who needs to fluently translate text into ja.\n\nFollow all rules strictly.\n\n## Structure Rules\n1. Keep **the same num"
+    },
+    {
+      "n": 6,
+      "model": "synthetic-e2e-model",
+      "input_length": 2203,
+      "start": "You are a professional ja native translator who needs to fluently translate text into ja.\n\nFollow all rules strictly.\n\n## Structure Rules\n1. Keep **the same num"
+    }
+  ]
+}
