@@ -7,6 +7,7 @@ import secrets
 import socket
 import ipaddress
 from urllib.parse import urlparse
+from quota_defer import is_gemini_gateway_route, quota_retry_after_seconds
 
 logger = logging.getLogger("pc-api-python")
 
@@ -133,6 +134,16 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
                 if is_stream:
                     await resp.aclose()
                 await client.aclose()
+                if resp.status_code == 429 and is_gemini_gateway_route(base_url):
+                    retry_seconds = quota_retry_after_seconds(resp.headers.get("retry-after"))
+                    state["quota_defer_seconds"] = retry_seconds
+                    # Do not spend another provider's quota while this translation awaits
+                    # the Free Gemini capacity reset.
+                    state["consecutive_router_failures"] = state.get("consecutive_router_failures", 0) + 1
+                    return Response(
+                        "Gemini Free capacity exhausted", status_code=429,
+                        headers={"Retry-After": str(retry_seconds)}
+                    )
                 final_response = Response(f"Provider failed with {resp.status_code}", status_code=resp.status_code)
                 continue
                 
@@ -141,6 +152,7 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
             if not is_stream:
                 stats["success_count"] += 1
                 state["consecutive_router_failures"] = 0
+                state.pop("quota_defer_seconds", None)
                 body_bytes = resp.content
                 await client.aclose()
                 return Response(
@@ -162,6 +174,7 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
                 finally:
                     if stream_success:
                         stats["success_count"] += 1
+                        state.pop("quota_defer_seconds", None)
                     await resp.aclose()
                     await client.aclose()
                     

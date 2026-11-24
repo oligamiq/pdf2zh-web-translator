@@ -21,6 +21,7 @@ import aiofiles
 from pdf2zh_next.high_level import do_translate_async_stream, SettingsModel
 import math
 from router import handle_router_request, ROUTER_STATES
+from quota_defer import quota_wait_for_state, request_quota_deferral
 
 app = FastAPI()
 
@@ -463,6 +464,7 @@ async def agent_loop():
                     
                         job_success = False
                         final_error_str = "All providers failed."
+                        quota_wait_seconds = None
                         
                         from router import ROUTER_STATES
                         router_token = secrets.token_urlsafe(32)
@@ -592,6 +594,8 @@ async def agent_loop():
                                             )
 
                                 state = ROUTER_STATES.get(job_id, {})
+                                if quota_wait_for_state(state, router_used=router_used_val) is not None:
+                                    raise RuntimeError("Gemini Free quota wait required")
                                 if router_used_val and state.get("consecutive_router_failures", 0) >= 3:
                                     raise RuntimeError("Router exhausted providers repeatedly during translation")
 
@@ -608,6 +612,30 @@ async def agent_loop():
                                 import traceback
                                 state = ROUTER_STATES.get(job_id, {})
                                 active_display_name = state.get("active_provider_name", display_name)
+                                pause_seconds = quota_wait_for_state(state, router_used=router_used_val)
+                                if pause_seconds is not None:
+                                    quota_wait_seconds = pause_seconds
+                                    final_error_str = "Waiting for Gemini Free quota to reset"
+                                    logger.info("Job %s waiting for Gemini Free quota: %d seconds", job_id, pause_seconds)
+                                    await report_progress(
+                                        last_progress_percent,
+                                        "waiting_quota",
+                                        "Waiting for free API capacity; this job will be retried",
+                                        active_provider_name=active_display_name,
+                                        execution_metadata=execution_metadata,
+                                    )
+                                    if engine_info.get("id"):
+                                        await report_attempt(
+                                            engine_info.get("id"),
+                                            engine_idx + 1,
+                                            active_display_name,
+                                            engine_info.get("model"),
+                                            "failed",
+                                            http_status=429,
+                                            error_message="Free API quota exhausted; job deferred",
+                                        )
+                                    # A capacity wait is not grounds to run another translation provider.
+                                    break
                                 logger.exception(f"Job {job_id} failed with provider {active_display_name}")
 
                                 error_str = str(e)
@@ -690,6 +718,18 @@ async def agent_loop():
                                 except Exception as e:
                                     logger.warning(f"Failed to flush stats: {e}")
 
+                        quota_deferred = False
+                        if quota_wait_seconds is not None:
+                            try:
+                                await request_quota_deferral(
+                                    client, worker_api, agent_token, job_id, quota_wait_seconds,
+                                    worker_id=worker_id, claimed_at=job.get("claimed_at", "")
+                                )
+                                quota_deferred = True
+                                logger.info("Job %s durably deferred for %d seconds", job_id, quota_wait_seconds)
+                            except Exception as e:
+                                logger.error("Failed to durably defer job %s: %s", job_id, e)
+
                         if job_success:
                             try:
                                 payload = {}
@@ -703,7 +743,7 @@ async def agent_loop():
                                 response.raise_for_status()
                             except Exception as e:
                                 logger.error(f"failed to report success: {e}")
-                        else:
+                        elif not quota_deferred:
                             try:
                                 payload = {}
                                 if "execution_metadata" in locals() and execution_metadata:
