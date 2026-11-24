@@ -32,6 +32,85 @@ import router
 
 
 class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pc_writer_lock_rejects_second_process_on_same_storage(self):
+        import subprocess
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            fd=main.acquire_pc_writer_lock(tmp)
+            try:
+                lock_path=Path(tmp)/".pc-api-writer.lock"
+                probe=subprocess.run([sys.executable,"-c",
+                    "import fcntl,sys; f=open(sys.argv[1], 'a'); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)",
+                    str(lock_path)], capture_output=True, text=True, timeout=5)
+                self.assertNotEqual(probe.returncode,0)
+                self.assertIn("BlockingIOError",probe.stderr)
+                with self.assertRaises(RuntimeError):
+                    main.acquire_pc_writer_lock(tmp)
+            finally:
+                os.close(fd)
+            replacement=main.acquire_pc_writer_lock(tmp)
+            os.close(replacement)
+
+    async def test_agent_reconciles_deletions_before_claim_after_restart(self):
+        calls = []
+        finished = asyncio.Event()
+        class MockClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return None
+            async def post(self, url, *, json=None, headers=None, **kw):
+                calls.append((url.rsplit("/agent", 1)[-1], json))
+                if url.endswith("/claim"):
+                    finished.set()
+                    return httpx.Response(200, json={"job": None})
+                return httpx.Response(200, json={"finalized": 1, "next_cursor": ""})
+        with patch.object(main.httpx, "AsyncClient", MockClient), \
+             patch.object(main, "WAKE_EVENT", asyncio.Event()), \
+             patch.object(main, "scrub_stale_router_cache"), \
+             patch.object(main, "sweep_expired_archives"), \
+             patch.dict(os.environ, {"WORKER_API_BASE_URL":"https://worker.example",
+                                    "AGENT_TOKEN":"test-token", "WORKER_ID":"agent-a"}):
+            task = asyncio.create_task(main.agent_loop())
+            try:
+                await asyncio.wait_for(finished.wait(), timeout=2)
+                self.assertEqual(calls[0], ("/reconcile-deletions", {"worker_id":"agent-a", "cursor":""}))
+                self.assertEqual(calls[1][0], "/claim")
+            finally:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError): await task
+
+    async def test_delete_fails_closed_if_directory_cannot_be_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            job_id="synthetic_denied"
+            job_dir=root/"uploads"/job_id
+            job_dir.mkdir(parents=True)
+            (job_dir/"input.pdf").write_bytes(b"synthetic")
+            def denied(path, ignore_errors=False):
+                if not ignore_errors:
+                    raise PermissionError("synthetic denied")
+            with patch.object(main,"UPLOAD_DIR",str(root/"uploads")), \
+                 patch.object(main,"OUTPUT_DIR",str(root/"outputs")), \
+                 patch.object(main,"WORK_DIR",str(root/"work")), \
+                 patch.object(main,"LOG_DIR",str(root/"logs")), \
+                 patch.object(main,"purge_job_cache"), \
+                 patch.object(main.shutil,"rmtree",side_effect=denied):
+                res=await main.delete_job(job_id)
+                self.assertEqual(res.status_code,503)
+                self.assertTrue(job_dir.exists())
+
+    async def test_delete_during_inflight_claim_does_not_acknowledge(self):
+        with patch.object(main,"CLAIM_IN_FLIGHT",True,create=True), \
+             patch.object(main,"purge_job_cache") as purge:
+            job_id="synthetic_claim_race"
+            try:
+                res=await main.delete_job(job_id)
+                self.assertEqual(res.status_code,409)
+                purge.assert_not_called()
+                self.assertIn(job_id,main.CANCEL_REQUESTED)
+            finally:
+                main.CANCEL_REQUESTED.discard(job_id)
+
     async def test_agent_defers_quota_job_without_trying_other_translation_engine(self):
         terminal_event = asyncio.Event()
         records = []

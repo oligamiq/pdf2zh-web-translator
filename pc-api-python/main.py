@@ -1,4 +1,5 @@
 import os
+import fcntl
 import glob
 import json
 import uuid
@@ -53,6 +54,7 @@ WAKE_EVENT = asyncio.Event()
 ACTIVE_JOB_IDS: set[str] = set()
 ACTIVE_JOB_DONE: dict[str, asyncio.Event] = {}
 CANCEL_REQUESTED: set[str] = set()
+CLAIM_IN_FLIGHT = False
 
 
 DATA_DIR = "/data"
@@ -206,6 +208,11 @@ async def download_output(job_id: str, type: str = "zip", filename: str = "trans
 @app.post("/internal/files/{job_id}/delete")
 async def delete_job(job_id: str):
     validate_job_id(job_id)
+    # A claim may already have committed in D1 but not yet reached this agent.
+    # Refuse cleanup until the claim response has been registered locally.
+    if CLAIM_IN_FLIGHT:
+        CANCEL_REQUESTED.add(job_id)
+        return JSONResponse({"error": "claim_in_flight"}, status_code=409)
     if job_id in ACTIVE_JOB_IDS:
         CANCEL_REQUESTED.add(job_id)
         state = ROUTER_STATES.get(job_id)
@@ -224,14 +231,27 @@ async def delete_job(job_id: str):
     except Exception:
         logger.exception("Failed to remove private job translation cache")
         return JSONResponse({"error": "cache_cleanup_failed"}, status_code=503)
-    for d in [UPLOAD_DIR, OUTPUT_DIR, WORK_DIR]:
-        shutil.rmtree(os.path.join(d, job_id), ignore_errors=True)
-    zip_file = os.path.join(WORK_DIR, f"{job_id}.zip")
-    if os.path.exists(zip_file):
-        os.remove(zip_file)
-    log_file = os.path.join(LOG_DIR, f"{job_id}.log")
-    if os.path.exists(log_file):
-        os.remove(log_file)
+    try:
+        for d in [UPLOAD_DIR, OUTPUT_DIR, WORK_DIR]:
+            path = os.path.join(d, job_id)
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                if os.path.lexists(path):
+                    raise
+            if os.path.lexists(path):
+                raise OSError("job directory remains after cleanup")
+        for path in (os.path.join(WORK_DIR, f"{job_id}.zip"),
+                     os.path.join(LOG_DIR, f"{job_id}.log")):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            if os.path.lexists(path):
+                raise OSError("job file remains after cleanup")
+    except OSError:
+        logger.exception("Failed to remove private job files")
+        return JSONResponse({"error": "file_cleanup_failed"}, status_code=503)
     ROUTER_STATES.pop(job_id, None)
     CANCEL_REQUESTED.discard(job_id)
     return Response(status_code=200)
@@ -307,6 +327,7 @@ async def trigger_run(job_id: str, background_tasks: BackgroundTasks):
     return Response(status_code=202)
 
 async def agent_loop():
+    global CLAIM_IN_FLIGHT
     worker_api = os.environ.get("WORKER_API_BASE_URL", "").rstrip("/")
     if os.environ.get("PC_AGENT_MODE") == "mock" and os.environ.get("WORKER_API_BASE_URL_MOCK"):
         worker_api = os.environ.get("WORKER_API_BASE_URL_MOCK").rstrip("/")
@@ -328,6 +349,7 @@ async def agent_loop():
         # conversion, but never pretend an unsuccessful scrub occurred.
         logger.warning("Startup translation cache scrub failed: %s", type(exc).__name__)
 
+    reconciliation_cursor = ""
     async with httpx.AsyncClient(timeout=30.0) as client:
         while True:
             WAKE_EVENT.clear()
@@ -338,23 +360,36 @@ async def agent_loop():
             while True:
                 current_claim_id = None
                 try:
-                    resp = await client.post(
-                        f"{worker_api}/agent/claim",
-                        json={"worker_id": worker_id},
-                        headers={"Authorization": f"Bearer {agent_token}"}
-                    )
-                    if resp.status_code != 200:
-                        break
-                    
-                    data = resp.json()
-                    job = data.get("job")
-                    if not job:
-                        break
-                    
-                    job_id = job["id"]
-                    current_claim_id = job_id
-                    ACTIVE_JOB_IDS.add(job_id)
-                    ACTIVE_JOB_DONE[job_id] = asyncio.Event()
+                    try:
+                        reconciliation = await client.post(
+                            f"{worker_api}/agent/reconcile-deletions",
+                            json={"worker_id": worker_id, "cursor": reconciliation_cursor},
+                            headers={"Authorization": f"Bearer {agent_token}"}
+                        )
+                        if reconciliation.status_code == 200:
+                            reconciliation_cursor = reconciliation.json().get("next_cursor", "")
+                        else:
+                            logger.warning("Deletion reconciliation HTTP %d", reconciliation.status_code)
+                    except Exception as exc:
+                        logger.warning("Deletion reconciliation deferred: %s", type(exc).__name__)
+                    CLAIM_IN_FLIGHT = True
+                    try:
+                        resp = await client.post(
+                            f"{worker_api}/agent/claim",
+                            json={"worker_id": worker_id},
+                            headers={"Authorization": f"Bearer {agent_token}"}
+                        )
+                        if resp.status_code != 200:
+                            break
+                        job = resp.json().get("job")
+                        if not job:
+                            break
+                        job_id = job["id"]
+                        current_claim_id = job_id
+                        ACTIVE_JOB_IDS.add(job_id)
+                        ACTIVE_JOB_DONE[job_id] = asyncio.Event()
+                    finally:
+                        CLAIM_IN_FLIGHT = False
                     logger.info(f"Claimed job: {job_id}")
 
                     cache_secret = os.environ.get("PDFTR_TRANSLATION_CACHE_KEY_HEX", "")
@@ -916,7 +951,24 @@ async def agent_loop():
             except asyncio.TimeoutError:
                 pass
 
+# Keep the advisory lock until process exit, including shutdown: a native
+# translation thread may still be alive after asynchronous shutdown starts.
+PC_WRITER_LOCK_FD: int | None = None
+
+def acquire_pc_writer_lock(data_dir: str) -> int:
+    path = os.path.join(data_dir, ".pc-api-writer.lock")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        os.close(fd)
+        raise RuntimeError("Another PC API writer owns this storage; refusing multi-process startup") from exc
+    return fd
+
 @app.on_event("startup")
 async def startup_event():
+    global PC_WRITER_LOCK_FD
+    if PC_WRITER_LOCK_FD is None:
+        PC_WRITER_LOCK_FD = acquire_pc_writer_lock(DATA_DIR)
     if os.environ.get("PC_AGENT_AUTOSTART") != "false":
         asyncio.create_task(agent_loop())

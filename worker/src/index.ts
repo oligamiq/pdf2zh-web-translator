@@ -1444,7 +1444,7 @@ app.delete('/jobs/:id', authMiddleware, async (c) => {
     if (cleanupResp.status === 409) {
       return c.json({ status: 'deleting', message: 'Waiting for active translation to stop' }, 202);
     }
-    if (!cleanupResp.ok) {
+    if (cleanupResp.status !== 200) {
       return c.json({ error: 'storage_cleanup_failed', status: 'deleting' }, 502);
     }
   } catch (err) {
@@ -1471,7 +1471,7 @@ app.delete('/public/jobs/:id', async (c) => {
     if (cleanupResp.status === 409) {
       return c.json({ status: 'deleting', message: 'Waiting for active translation to stop' }, 202);
     }
-    if (!cleanupResp.ok) {
+    if (cleanupResp.status !== 200) {
       return c.json({ error: 'storage_cleanup_failed', status: 'deleting' }, 502);
     }
   } catch (err) {
@@ -1781,6 +1781,40 @@ app.use('/agent/*', async (c, next) => {
   }
   await next()
 })
+
+// The existing PC poll reconciles durable tombstones independently of
+// the original DELETE HTTP request or guest receipt lifetime.
+app.post('/agent/reconcile-deletions', async (c) => {
+  let body: Record<string, unknown>;
+  try { body = await c.req.json(); } catch { return c.json({error: 'invalid_body'}, 400); }
+  if (!body || typeof body.worker_id !== 'string' || !body.worker_id.trim() || body.worker_id.length > 128) {
+    return c.json({error: 'invalid_worker_id'}, 400);
+  }
+  const workerId = body.worker_id.trim();
+  const cursor = typeof body.cursor === 'string' && body.cursor.length <= 128 ? body.cursor : '';
+  const { results } = await c.env.DB.prepare(
+    `SELECT id FROM jobs WHERE status='deleting' AND deleted_at IS NULL
+      AND (worker_id IS NULL OR worker_id=?) AND id > ?
+      ORDER BY id LIMIT 8`
+  ).bind(workerId, cursor).all<{id: string}>();
+  let finalized = 0;
+  for (const job of results) {
+    try {
+      const cleanup = await fetchPrivateApi(c.env, `/internal/files/${encodeURIComponent(job.id)}/delete`, {method: 'POST'});
+      // Only an explicit completed cleanup, never 202 or a failed request.
+      if (cleanup.status !== 200) continue;
+      const result = await c.env.DB.prepare(
+        `UPDATE jobs SET status='deleted', progress_phase='deleted', deleted_at=datetime('now')
+          WHERE id=? AND status='deleting' AND deleted_at IS NULL
+          AND (worker_id IS NULL OR worker_id=?)`
+      ).bind(job.id, workerId).run();
+      finalized += result.meta.changes;
+    } catch (err) {
+      console.error('Deletion reconciliation failed for job', job.id, err);
+    }
+  }
+  return c.json({finalized, next_cursor: results.length === 8 ? results[results.length-1].id : ''});
+});
 
 app.post('/agent/claim', async (c) => {
   const body = await c.req.json()

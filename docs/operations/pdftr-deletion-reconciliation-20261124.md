@@ -1,0 +1,18 @@
+# PDFTR deletion reconciliation — staged, 2026-11-24 JST
+
+Base d5e467c, branch pdftr/gemini-gateway-20261123. No production deploy, provider traffic, D1 migration or billing change.
+
+## Root cause and design
+The earlier DELETE tombstone prevents new claims but relies on the caller making another DELETE after storage cleanup. A disconnect or an expired guest receipt leaves D1 deleting indefinitely. The worker now exposes authenticated POST /agent/reconcile-deletions. Before each claim, the PC agent asks the worker to enumerate a bounded batch (8 IDs, rotating cursor) of deletion tombstones assigned to the same worker ID or unclaimed. The worker requests existing authenticated private cleanup; only explicit HTTP 200 can transition a still-deleting row to deleted. Errors and 409 remain pending. No callback from an untrusted client, no migration, no new scheduled task. Existing 60s idle polling is reused. No need for a valid guest receipt for internal finalization. Stable worker ID is required; tombstones owned by a different ID are not claimed.
+
+The PC process now refuses deletion during an outstanding claim response (records cancellation intent), because D1 may have assigned the job but the local active set is not yet populated. File removal exceptions and surviving directories/files return 503 rather than pretending success. The Linux PC API startup obtains an exclusive advisory lock in its shared /data volume and retains its descriptor until process exit; a second process using that same storage fails startup. This is deliberately a single-writer deployment, not multi-host distributed locking.
+
+## Verification
+TDD RED: new Worker route returned 404; agent polled /claim first; simulated permission denial and claim-in-flight both returned 200 incorrectly; second-process lock helper absent. GREEN: SQLite-backed Worker test covers unauthorized request, expired guest, 409, 503, wrong owner, running job and idempotent reconciliation; Python tests cover poll after restart, file deletion denial, claim-in-flight and actual independent subprocess lock contention/reacquisition. Full Python suite 35, script suite 3, Worker suite 36 (6+9+5+8+8), typecheck, compileall, dry-run build passed. Initial full Python run exposed a test event-loop isolation error, corrected by creating a fresh WAKE_EVENT in the new test; subsequent full suite passed. Tests use synthetic inputs, not user PDFs or live Google calls.
+
+## Limitations / release blockers
+- Still staged; no live D1 or private service modified. No test of physical machine/container kill mid-native BabelDOC work in this increment.
+- Shared-volume flock prevents competing patched Python processes on the same lock-capable Linux volume; separate hosts/volumes or unpatched processes remain unsupported. Do not remove the lock file during service operation. Stable WORKER_ID is assumed.
+- Existing legacy manual /internal/jobs/:id/run and input upload path have independent writer lifecycle risks. In particular POST /jobs inserts queued before upload completes, and the failure path can unconditionally overwrite a tombstone; investigate/test next before full deletion/privacy acceptance. Native engine threads, intermediate PDFs/OCR, WAL forensic retention and 24h deletion while powered off remain unproven.
+- Agent reconciliation can be delayed while a long translation is active or offline; no absolute deletion SLA claimed.
+- Actual project Free quota/billing, real multi-page Gemini 3.1 Flash-Lite acceptance, numeric shared weekly budget/notice, conditional fallback removal, D1 0018, canary/rollback and user approval remain open. No production cutover.

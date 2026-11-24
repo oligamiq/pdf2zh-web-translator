@@ -213,3 +213,38 @@ test('quota deferral migration applies to existing D1 job schema',()=>{
  assert.ok(latest.prepare("PRAGMA index_list(jobs)").all().some(index=>index.name==='idx_jobs_deferred_until'));
  latest.close();
 });
+
+test('authenticated agent reconciles durable deletion tombstones after disconnect, including expired guest', async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB();
+ const calls=[];
+ let attempt=0;
+ const env={DB:db,AGENT_TOKEN:'agent-secret',PC_API_VPC:{fetch:async(request)=>{
+   const id=new URL(request.url).pathname.split('/')[3];
+   calls.push(id);
+   if(id==='pending' && attempt===0) return new Response(null,{status:409});
+   if(id==='storage_error') return new Response(null,{status:503});
+   return new Response(null,{status:200});
+ }}};
+ for(const [id,status,owner,workerId] of [['pending','deleting','firebase','agent-a'],['expired','deleting','public',null],['storage_error','deleting','firebase',null],['other_agent','deleting','firebase','agent-b'],['running','running','firebase','agent-a']]){
+   sqlite.prepare("INSERT INTO jobs(id,status,owner_type,worker_id,public_expires_at) VALUES(?,?,?,?,datetime('now','-1 hour'))").run(id,status,owner,workerId);
+ }
+ const poll=(token='agent-secret')=>worker.fetch(req('/agent/reconcile-deletions',token,{worker_id:'agent-a'}),env,{});
+ assert.equal((await poll('bad')).status,401);
+ assert.deepEqual(calls,[]);
+ const first=await poll();
+ assert.equal(first.status,200);
+ const state=id=>sqlite.prepare("SELECT status,deleted_at FROM jobs WHERE id=?").get(id);
+ assert.equal(state('pending').status,'deleting');
+ assert.equal(state('storage_error').status,'deleting');
+ assert.equal(state('expired').status,'deleted');assert.ok(state('expired').deleted_at);
+ assert.equal(state('other_agent').status,'deleting');
+ assert.equal(state('running').status,'running');
+ attempt++;
+ assert.equal((await poll()).status,200);
+ assert.equal(state('pending').status,'deleted');assert.ok(state('pending').deleted_at);
+ assert.equal((await poll()).status,200);
+ assert.equal(calls.filter(id=>id==='pending').length,2);
+ assert.equal(calls.filter(id=>id==='expired').length,1);
+ assert.ok(!calls.includes('other_agent')&&!calls.includes('running'));
+ sqlite.close();
+});
