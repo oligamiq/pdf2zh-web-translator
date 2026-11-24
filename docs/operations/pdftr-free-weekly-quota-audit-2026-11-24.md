@@ -1,3 +1,21 @@
+# 2026-11-24 10:44 JST CURRENT — REAL Gemma4 native Google API test (Gateway 0% override)
+
+USER VERBATIM: 「ネイティブAPIもチェックして」
+
+LIVE REAL ENVIRONMENT: Central Gemini Gateway existing code version b97295a0-f465-4936-80f4-7ab3d14e1b3e kept at 100%; newly uploaded native Gemma adapter version 4094c8d5-c69d-440c-9065-295575822b56 attached temporarily at 0%, targeted ONLY from protected localhost 127.0.0.1:8798 Service Binding with explicit Cloudflare-Workers-Version-Overrides and existing dedicated PDFTR bearer. Remote Google API key remained in Cloudflare Secret, no secret value printed. Native flag GEMMA_NATIVE_ENABLED=true ONLY on 0% version. No new public URL/preview, no changes to PDFTR public translation or quota. Auth health200, anonymous401.
+
+REAL MODEL RESPONSES (native Google generateContent or streamGenerateContent with Gateway OpenAI conversion):
+- Gemma4 26B nonstream: HTTP502 upstream_error after 6424ms (provider HTTP502 vs conversion failure NOT disambiguated in this first response because safe error message not captured); no translation.
+- Gemma4 31B nonstream: HTTP200 after 33992ms; Japanese translation EXACT 「磁気共鳴ワイヤレス電力伝送」 for English magnetic resonance wireless power transfer; OpenAI choices and usage returned, 14 input tokens, 10 output tokens, finish stop. This IS REAL positive native Google API inference.
+- Gemma4 26B second nonstream: HTTP503 upstream_error safe message Gemini request failed after709ms; indicates upstream non-2xx, not internal limit_reached.
+- Gemma4 31B streaming: HTTP503 upstream_error safe message Gemini request failed after813ms, no SSE output. Native SSE conversion remains UNVERIFIED with actual Google, though mock tested.
+
+CONCLUSION: Gemma4 31B native API works for a single small translation, but is slow and exhibited provider503 on streaming; 26B failed twice; insufficient data to claim stability, throughput, successful long PDF or 14,400 RPD usable capacity. Comparing with previous OpenAI compatibility path: 26B HTTP200 once but thought-tag in visible output and 503 once; 31B 35s timeout. Model merits follow-up reliability acceptance, not Free weekly pool quota promotion.
+
+ROLLBACK VERIFIED: Deployment restored to old b97295a0-f465-4936-80f4-7ab3d14e1b3e ONLY 100%, 0%-native version removed from active deployment. Protected proxy and child workerd terminated; port8798 CLOSED; ignored proxy files deleted; public anonymous /v1/models remains HTTP403. Cloudflare Secrets/vars/billing unchanged. Both projects git clean. Gateway detailed report committed ed251dd170e9c605a2bd156bf7eef02b23903b24, original code adapter remains opt-in and NOT active on production. Gateway npm test 60/60 PASS after restore. This does not complete PDFTR Ollama-to-Gemini migration.
+
+STATUS: LIVE_NATIVE_31B_SUCCESS_ONE / 26B_502_503 / 31B_STREAM_503 / PRODUCTION_GATEWAY_RESTORED / PDFTR_CUTOVER_STILL_ACTIVE.
+---
 # 2026-11-24 08:12 JST — REAL Gemma 4 retry observations
 
 USER ORIGINAL VERBATIM: 「Retry」.
