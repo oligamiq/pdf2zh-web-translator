@@ -18,13 +18,13 @@ function createDB() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`
     CREATE TABLE jobs (
-      id TEXT PRIMARY KEY, original_filename TEXT, llm_source TEXT, llm_base_url TEXT,
+      id TEXT PRIMARY KEY, user_id TEXT, original_filename TEXT, llm_source TEXT, llm_base_url TEXT,
       llm_model TEXT, encrypted_api_key_snapshot TEXT, api_key_snapshot_iv TEXT,
-      owner_type TEXT NOT NULL DEFAULT 'firebase', created_at DATETIME DEFAULT CURRENT_TIMESTAMP, public_client_hash TEXT, public_ip_hash TEXT,
+      owner_type TEXT NOT NULL DEFAULT 'firebase', created_at DATETIME DEFAULT CURRENT_TIMESTAMP, public_client_hash TEXT, public_ip_hash TEXT, public_receipt_hash TEXT,
       public_expires_at TEXT, file_size_bytes INTEGER, turnstile_verified INTEGER,
       llm_credential_mode TEXT, target_language TEXT, status TEXT,
       worker_id TEXT, claimed_at TEXT, started_at TEXT, finished_at TEXT,
-      deleted_at TEXT, progress_percent INTEGER DEFAULT 0,
+      deleted_at TEXT, download_expires_at TEXT, progress_percent INTEGER DEFAULT 0,
       progress_phase TEXT, progress_message TEXT, error_message TEXT,
       deferred_until TEXT, defer_count INTEGER NOT NULL DEFAULT 0
     );
@@ -50,6 +50,63 @@ function createDB() {
 const req=(path,token='agent-secret',body={})=>new Request('https://pdftr.oligami.workers.dev'+path,{
   method:'POST', headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
   body:JSON.stringify(body)
+});
+
+test('delete marks a queued job deleting before storage cleanup and remains retryable after active writer', async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB();
+ let privateCalls=0;
+ const env={DB:db, AUTH_MODE:'mock', FIREBASE_PROJECT_ID:'test-project',
+   CORS_ORIGIN:'https://pdftr.pages.dev',
+   PC_API_VPC:{fetch:async()=>{
+     privateCalls++;
+     assert.equal(sqlite.prepare("SELECT status FROM jobs WHERE id='delete_queued'").get().status,'deleting',
+       'queue must be tombstoned before asking PC to remove files');
+     return new Response('',{status:privateCalls===1?409:200});
+   }}
+ };
+ sqlite.prepare("INSERT INTO jobs(id,user_id,status,original_filename,owner_type) VALUES('delete_queued','mock-user-123','queued','synthetic.pdf','firebase')").run();
+ const deletion=new Request('https://pdftr.oligami.workers.dev/jobs/delete_queued',
+      {method:'DELETE',headers:{Authorization:'Bearer mock-test'}});
+ const first=await worker.fetch(deletion,env,{});
+ assert.equal(first.status,202);
+ let state=sqlite.prepare("SELECT status,deleted_at FROM jobs WHERE id='delete_queued'").get();
+ assert.equal(state.status,'deleting');assert.equal(state.deleted_at,null);
+ const claim=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'new-agent'}),
+    {...env,AGENT_TOKEN:'agent-secret'},{});
+ assert.equal((await claim.json()).job,null,'deleted jobs must never be reclaimed');
+ const second=await worker.fetch(deletion,env,{});
+ assert.equal(second.status,200);
+ state=sqlite.prepare("SELECT status,deleted_at FROM jobs WHERE id='delete_queued'").get();
+ assert.equal(state.status,'deleted');assert.ok(state.deleted_at);
+ assert.equal(privateCalls,2);
+ sqlite.close();
+});
+
+test('public receipt delete also tombstones before storage cleanup and allows pending retry',async()=>{
+ const crypto=require('node:crypto');
+ const worker=await makeWorker(),{db,sqlite}=createDB();
+ const receipt='synthetic-only-secret-receipt';
+ const secret='synthetic-receipt-signing-secret';
+ const digest=crypto.createHmac('sha256',secret).update(receipt).digest('hex');
+ let attempts=0;
+ const env={DB:db,RECEIPT_SIGNING_SECRET:secret,CORS_ORIGIN:'https://pdftr.pages.dev',
+   PC_API_VPC:{fetch:async()=>{
+     attempts++;
+     assert.equal(sqlite.prepare("SELECT status FROM jobs WHERE id='public_delete'").get().status,'deleting');
+     return new Response('',{status:attempts===1?409:200});
+   }}
+ };
+ sqlite.prepare("INSERT INTO jobs(id,user_id,status,original_filename,owner_type,public_expires_at,public_receipt_hash) VALUES('public_delete','guest','queued','synthetic.pdf','public',datetime('now','+15 minutes'),?)").run(digest);
+ const url='https://pdftr.oligami.workers.dev/public/jobs/public_delete?receipt='+encodeURIComponent(receipt);
+ const call=()=>worker.fetch(new Request(url,{method:'DELETE'}),env,{});
+ const pending=await call();
+ assert.equal(pending.status,202);
+ assert.equal(sqlite.prepare("SELECT status FROM jobs WHERE id='public_delete'").get().status,'deleting');
+ const done=await call();
+ assert.equal(done.status,200);
+ assert.ok(sqlite.prepare("SELECT deleted_at FROM jobs WHERE id='public_delete'").get().deleted_at);
+ assert.equal(attempts,2);
+ sqlite.close();
 });
 
 test('quota exhaustion persists a deferred job that is unclaimable until its deadline', async()=>{

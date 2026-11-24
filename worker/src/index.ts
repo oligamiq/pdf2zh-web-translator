@@ -1435,17 +1435,24 @@ app.delete('/jobs/:id', authMiddleware, async (c) => {
   const job = await c.env.DB.prepare(`SELECT id FROM jobs WHERE id = ? AND user_id = ? AND deleted_at IS NULL`).bind(id, uid).first();
   if (!job) return c.json({ error: 'Not found' }, 404);
 
+  // Prevent the agent claiming another queued job while files are being
+  // deleted. Preserve the tombstone when the PC has a still-running writer.
+  await c.env.DB.prepare(`UPDATE jobs SET status='deleting', progress_phase='deleting'
+    WHERE id=? AND user_id=? AND deleted_at IS NULL AND status <> 'deleting'`).bind(id,uid).run();
   try {
     const cleanupResp = await fetchPrivateApi(c.env, `/internal/files/${id}/delete`, { method: 'POST' });
+    if (cleanupResp.status === 409) {
+      return c.json({ status: 'deleting', message: 'Waiting for active translation to stop' }, 202);
+    }
     if (!cleanupResp.ok) {
-      return c.json({ error: 'storage_cleanup_failed' }, 502);
+      return c.json({ error: 'storage_cleanup_failed', status: 'deleting' }, 502);
     }
   } catch (err) {
     console.error("DELETE /jobs/:id storage cleanup failed", err);
-    return c.json({ error: 'storage_cleanup_failed' }, 502);
+    return c.json({ error: 'storage_cleanup_failed', status: 'deleting' }, 502);
   }
 
-  await c.env.DB.prepare(`UPDATE jobs SET deleted_at = datetime('now') WHERE id = ? AND user_id = ?`).bind(id, uid).run();
+  await c.env.DB.prepare(`UPDATE jobs SET status='deleted', deleted_at=datetime('now') WHERE id=? AND user_id=? AND status='deleting'`).bind(id,uid).run();
   return c.json({ success: true });
 });
 
@@ -1457,17 +1464,23 @@ app.delete('/public/jobs/:id', async (c) => {
   const { job, usedHash } = await getPublicJobByReceipt(c.env, id, receipt, 'id, created_at, download_expires_at');
   if (!job) return c.json({ error: 'Not found or invalid receipt' }, 403);
 
+  await c.env.DB.prepare(`UPDATE jobs SET status='deleting', progress_phase='deleting'
+    WHERE id=? AND owner_type='public' AND public_receipt_hash=? AND deleted_at IS NULL AND status <> 'deleting'`).bind(id,usedHash).run();
   try {
     const cleanupResp = await fetchPrivateApi(c.env, `/internal/files/${id}/delete`, { method: 'POST' });
+    if (cleanupResp.status === 409) {
+      return c.json({ status: 'deleting', message: 'Waiting for active translation to stop' }, 202);
+    }
     if (!cleanupResp.ok) {
-      return c.json({ error: 'storage_cleanup_failed' }, 502);
+      return c.json({ error: 'storage_cleanup_failed', status: 'deleting' }, 502);
     }
   } catch (err) {
     console.error("DELETE /public/jobs/:id storage cleanup failed", err);
-    return c.json({ error: 'storage_cleanup_failed' }, 502);
+    return c.json({ error: 'storage_cleanup_failed', status: 'deleting' }, 502);
   }
 
-  await c.env.DB.prepare(`UPDATE jobs SET deleted_at = datetime('now') WHERE id = ? AND owner_type = 'public' AND public_receipt_hash = ?`).bind(id, usedHash).run();
+  await c.env.DB.prepare(`UPDATE jobs SET status='deleted', deleted_at=datetime('now')
+    WHERE id=? AND owner_type='public' AND public_receipt_hash=? AND status='deleting'`).bind(id,usedHash).run();
   return c.json({ success: true });
 });
 
