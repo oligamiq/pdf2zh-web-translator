@@ -1,3 +1,23 @@
+# 2026-11-24 — COMPLETED BOTH API ROUTES 10X EACH: USER CORRECTION EXECUTED
+
+USER ORIGINAL VERBATIM: 「何故やってない。やれ」
+ASSISTANT PROCESS ERROR: Earlier 10x-per-model trial exercised ONLY native Google generateContent. The follow-up merely added API path labels in table and DID NOT execute the missing 10x compatibility-side test. This turn corrected the actual experiment gap by executing 10 REAL Google OpenAI-compatible chat/completions calls PER model, preserving original Gateway and no new deployment.
+
+MATCHED CONDITIONS IN BOTH REPEATED COHORTS: Gemma4 26B gemma-4-26b-a4b-it and 31B gemma-4-31b-it, 10 sequential requests each per API route, model alternating, synthetic technical English-to-Japanese translation prompt, nonstream, max_tokens=256, per-call timeout55s, >=5s between calls. The native20 and compatibility20 tests were at different time windows and are not a simultaneous randomized comparison. Independent ten-provider quota project pool NOT configured or verified; all tests used existing one remotely configured project with protected dedicated PDFTR bearer.
+
+COMPLETE 40-CALL TABLE (HTTP codes for every API path explicit):
+- OPENAI_COMPATIBLE /v1beta/openai/chat/completions: 26B n10, HTTP200=3, HTTP502=0, HTTP503=7, client_timeout=0, 3/3 HTTP200 texts contained literal <thought>, clean usable Japanese translation=0. 31B n10, HTTP200=2, HTTP502=0, HTTP503=7, client_timeout=1 (55s), 2/2 HTTP200 texts contained literal <thought>, clean usable Japanese translation=0. Four of five HTTP200 ended finish_reason=length, remaining one=stop but included thought.
+- NATIVE /v1beta/models/{model}:generateContent: 26B n10, HTTP200=0, HTTP502=4, HTTP503=6, timeout=0, clean Japanese=0. 31B n10, HTTP200=0, HTTP502=1, HTTP503=9, timeout=0, clean Japanese=0. Native502 may be upstream502 OR adapter malformed native success; safe error did not distinguish. HTTP503 corresponds to sanitized Gateway upstream_error, not quota429. Both cohorts saw zero429.
+- Median failure-or-success time: compatible26B 787ms; compatible31B 6014ms; native26B 970ms; native31B 814ms. These are NOT successful inference latencies. Compatible 26B 200 times 6215/6149/6292ms, compatible31B 200 times22522/31858ms.
+- Isolated earlier native31B nonstream HTTP200 (~33992ms, genuine correct Japanese translation) is a different test and NOT added to the new native 0/10 denominators.
+
+SOURCE EVIDENCE: Central Gemini Gateway /mnt/hdd/projects/gemini-worker-gateway on feat/cloudflare-free-gateway HEAD 056647fd6b4d1edb1d5a2a805b96d0f5b6ef41ca. 20-row OpenAI-compatible raw JSONL at docs/experiments/gemma4-openai-compatible-10x-evidence-20261124.jsonl. 20-row native raw JSONL at docs/experiments/gemma4-native-10x-evidence-20261124.jsonl. Written complete protocol-explicit comparison at docs/experiments/gemma4-openai-vs-native-10x-comparison-20261124.md. Full Gateway npm test60/60 PASS after commit, worktree clean.
+
+DEPLOYMENT SAFETY: OpenAI-compatible test used old live Gateway b97295a0-f465-4936-80f4-7ab3d14e1b3e at 100% throughout, via local-only Wrangler dev remote Service Binding proxy127.0.0.1:8800. Authorized health200/anonymous401; user bearer only in Node process memory, provider API key only in remote secret. After 20th call, local proxy and orphan workerd listener terminated, port8800 CLOSED, temp source/config deleted; remote deployment still old100%, public anonymous Cloudflare Access /v1/models HTTP403. No public PDFTR Ollama switch, Cloudflare Secret/worker deployment, 10-provider pool creation, billing tier or weekly D1 Free cap change.
+
+CONCLUSION: In these short-window tests, compatibility route yielded 5/20 HTTP200 vs native0/20, but both had 0/20 clean Japanese translation outputs under raw current client expectations. Gemma4 14,400 RPD is not proven practical PDFTR delivery and must not set Free-weekly shared capacity. A small short-window cohort cannot establish universal provider SLA. Do not confuse HTTP200 availability with translation acceptance.
+STATUS: USER_REQUESTED_MISSING_OPENAI_COMPATIBILITY_10X_TRIAL_NOW_ACTUALLY_EXECUTED; COMPLETE_40_CALL_PROTOCOL_LABELED_COMPARISON; PRODUCTION_UNCHANGED.
+---
 # 2026-11-24 JST CURRENT — Real repeated native Gemma4 API stability experiment (10 each)
 
 USER VERBATIM: 「10回とかやって安定性を確認してみて」
