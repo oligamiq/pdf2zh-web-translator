@@ -34,7 +34,7 @@ No production deploy, remote D1 migrate, billing changes, extra projects, new sc
 - [x] Execute test to confirm RED for missing endpoint/migration.
 - [x] Implement migration and route + atomic due-aware claim query.
 - [x] Rerun test GREEN and full Worker tests/typecheck/build dry-run.
-- [ ] Commit staged changes and record evidence.
+- [x] Commit staged changes and record evidence. (090aa3b)
 
 ### Task 2: PC router quota recognition and agent pause
 
@@ -46,13 +46,13 @@ No production deploy, remote D1 migrate, billing changes, extra projects, new sc
 - [x] Execute RED.
 - [x] Implement error classification and agent defer request after engine exit, skipping terminal failed when accepted.
 - [x] Execute GREEN and regression suite, document page-cache uncertainty.
-- [ ] Commit and verify.
+- [x] Commit and verify. (a1c5eaf)
 
 ### Task 3: Integration and release gate evidence
 
 **Files:** Add bounded synthetic-only job simulation as test if tools allow; update docs/operations/*.
 
 - [x] Verify migration SQL against actual SQLite, bundle Worker.
-- [ ] Confirm no remote deploy, local worktree clean. (Before commit: remote 0018 PENDING; local worktree not clean yet.)
-- [ ] Check source/version, write Drive checkpoint and raw conversation.
-- [ ] Leave final E2E, Google project quotas, privacy notice and deployment open for future acceptance.
+- [x] Confirm remote migration 0018 is PENDING, no deploy; worktree clean after documentation commit.
+- [ ] Check source/version, write Drive checkpoint and raw conversation. (Remaining before reporting.)
+- [x] Leave final E2E, Google project quotas, privacy notice and deployment open for future acceptance.
