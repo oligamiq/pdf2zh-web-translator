@@ -86,6 +86,30 @@ class QuotaDeferTests(unittest.TestCase):
         self.assertFalse(is_gemini_gateway_route("https://pdftr.oligami.workers.dev.evil.test/internal/gemini/v1"))
         self.assertFalse(is_gemini_gateway_route("https://other.example/v1"))
 
+    def test_cancelled_job_refuses_new_provider_http_calls(self):
+        async def run():
+            calls=[]
+            real_client=httpx.AsyncClient
+            def responder(request):
+                calls.append(str(request.url))
+                return httpx.Response(200,json={"choices":[{"message":{"content":"fake result"}}]},request=request)
+            def new_client(*a,**kw):
+                return real_client(transport=httpx.MockTransport(responder),**kw)
+            router.ROUTER_STATES["example"]={
+               "token":"test-token", "cancel_requested":True,
+               "providers":[{"id":"gateway","base_url":"https://pdftr.oligami.workers.dev/internal/gemini/v1",
+                             "api_key":"synthetic","model":"gemini-3.1-flash-lite"}],
+               "stats":{},"consecutive_router_failures":0,
+            }
+            try:
+                with patch.object(router,"is_public_provider_url",return_value=True),patch.object(router.httpx,"AsyncClient",new_client):
+                    result=await router.handle_router_request("example",asgi_request({"model":"router","messages":[{"role":"user","content":"synthetic"}]}),"test-token")
+                self.assertEqual(result.status_code,409)
+                self.assertEqual(calls,[])
+            finally:
+                router.ROUTER_STATES.pop("example",None)
+        asyncio.run(run())
+
     def test_quota_429_pauses_route_without_calling_other_provider(self):
         async def run():
             real_client = httpx.AsyncClient

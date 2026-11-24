@@ -41,6 +41,12 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
     if not isinstance(expected_token, str) or not isinstance(router_token, str) or not secrets.compare_digest(router_token, expected_token):
         return Response("Job state not found", status_code=404)
         
+    # Once deletion is requested, do not dispatch another translation segment.
+    # The PC agent will stop at the next engine progress event and finish
+    # cleaning up before DELETE is acknowledged.
+    if state.get("cancel_requested"):
+        return Response("Translation job cancellation requested", status_code=409)
+
     providers = state.get("providers", [])
     if not providers:
         return Response("No enabled providers found for job", status_code=400)

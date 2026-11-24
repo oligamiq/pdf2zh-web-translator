@@ -48,6 +48,12 @@ logger = logging.getLogger("pc-api-python")
 logging.basicConfig(level=logging.INFO)
 
 WAKE_EVENT = asyncio.Event()
+# Current-worker process job lifecycle. Deletion must never acknowledge while
+# a translator may still write plaintext, PDFs or encrypted cache.
+ACTIVE_JOB_IDS: set[str] = set()
+ACTIVE_JOB_DONE: dict[str, asyncio.Event] = {}
+CANCEL_REQUESTED: set[str] = set()
+
 
 DATA_DIR = "/data"
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
@@ -200,6 +206,19 @@ async def download_output(job_id: str, type: str = "zip", filename: str = "trans
 @app.post("/internal/files/{job_id}/delete")
 async def delete_job(job_id: str):
     validate_job_id(job_id)
+    if job_id in ACTIVE_JOB_IDS:
+        CANCEL_REQUESTED.add(job_id)
+        state = ROUTER_STATES.get(job_id)
+        if state is not None:
+            state["cancel_requested"] = True
+        done_event = ACTIVE_JOB_DONE.get(job_id)
+        if done_event is not None:
+            try:
+                await asyncio.wait_for(done_event.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                pass
+        if job_id in ACTIVE_JOB_IDS:
+            return JSONResponse({"error": "job_active_cancellation_requested"}, status_code=409)
     try:
         purge_job_cache(job_id, ENGINE_CACHE_DB, JOB_CACHE_ARCHIVE_DIR)
     except Exception:
@@ -214,6 +233,7 @@ async def delete_job(job_id: str):
     if os.path.exists(log_file):
         os.remove(log_file)
     ROUTER_STATES.pop(job_id, None)
+    CANCEL_REQUESTED.discard(job_id)
     return Response(status_code=200)
 
 async def run_job(job_id: str, llm_settings: dict = None):
@@ -316,6 +336,7 @@ async def agent_loop():
             except Exception as exc:
                 logger.warning("PDFTR cache expiry sweep failed: %s", type(exc).__name__)
             while True:
+                current_claim_id = None
                 try:
                     resp = await client.post(
                         f"{worker_api}/agent/claim",
@@ -331,6 +352,9 @@ async def agent_loop():
                         break
                     
                     job_id = job["id"]
+                    current_claim_id = job_id
+                    ACTIVE_JOB_IDS.add(job_id)
+                    ACTIVE_JOB_DONE[job_id] = asyncio.Event()
                     logger.info(f"Claimed job: {job_id}")
 
                     cache_secret = os.environ.get("PDFTR_TRANSLATION_CACHE_KEY_HEX", "")
@@ -550,6 +574,8 @@ async def agent_loop():
                         log_tail = deque(maxlen=100)
 
                         for engine_idx, engine_info in enumerate(engines_to_try):
+                            if job_id in CANCEL_REQUESTED:
+                                raise RuntimeError("Job cancellation requested before translation engine")
                             if job_success:
                                 break
 
@@ -600,6 +626,8 @@ async def agent_loop():
 
                             try:
                                 async for event in do_translate_async_stream(settings, input_path):
+                                    if job_id in CANCEL_REQUESTED:
+                                        raise RuntimeError("Job cancellation requested during translation")
                                     stream_started = True
                                     ev_type = event.get("type")
 
@@ -645,6 +673,8 @@ async def agent_loop():
                                 state = ROUTER_STATES.get(job_id, {})
                                 if quota_wait_for_state(state, router_used=router_used_val) is not None:
                                     raise RuntimeError("Gemini Free quota wait required")
+                                if job_id in CANCEL_REQUESTED:
+                                    raise RuntimeError("Job cancellation requested after translation")
                                 if not finish_received:
                                     raise RuntimeError("Translation engine ended without a finish event")
                                 if gemini_failed_segment_count(state, router_used=router_used_val) > 0:
@@ -829,6 +859,10 @@ async def agent_loop():
                             except Exception as e:
                                 logger.error(f"failed to report failure: {e}")
 
+                        # Canceled jobs must not leave an encrypted checkpoint
+                        # that an unrelated future claim could resurrect.
+                        if job_id in CANCEL_REQUESTED:
+                            quota_deferred = False
                         # Only discard plaintext after a durable encrypted
                         # archive exists; a deferred job without one can still
                         # benefit from its ephemeral same-container cache.
@@ -859,6 +893,24 @@ async def agent_loop():
                 except Exception as e:
                     logger.error(f"Agent loop error: {e}")
                     break
+                finally:
+                    if current_claim_id is not None:
+                        ACTIVE_JOB_IDS.discard(current_claim_id)
+                        try:
+                            if current_claim_id in CANCEL_REQUESTED:
+                                # A remote DELETE may have disconnected or timed
+                                # out after setting the cancellation flag.
+                                # Purge local private files without relying on
+                                # the caller reconnecting; D1 remains tombstoned.
+                                response = await delete_job(current_claim_id)
+                                if response.status_code != 200:
+                                    logger.error("Cancelled job %s local cleanup incomplete", current_claim_id)
+                        except Exception:
+                            logger.exception("Cancelled job local cleanup failed: %s", current_claim_id)
+                        finally:
+                            finished = ACTIVE_JOB_DONE.pop(current_claim_id, None)
+                            if finished is not None:
+                                finished.set()
             try:
                 await asyncio.wait_for(WAKE_EVENT.wait(), timeout=60.0)
             except asyncio.TimeoutError:

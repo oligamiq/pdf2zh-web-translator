@@ -190,6 +190,144 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
             with closing(sqlite3.connect(db)) as con:
                 self.assertEqual(con.execute("SELECT count(*) FROM _translationcache").fetchone()[0],0)
 
+    async def test_active_job_delete_refuses_ack_and_requests_cancellation(self):
+        job_id="synthetic_delete_during_translation"
+        from job_cache_archive import job_archive_path
+        with tempfile.TemporaryDirectory(prefix="pdftr-delete-active-") as tmp:
+            root=Path(tmp)
+            db=root/"cache.sqlite"
+            store=root/"archives"
+            with sqlite3.connect(db) as con:
+                con.execute("CREATE TABLE _translationcache (id INTEGER PRIMARY KEY, translate_engine TEXT, translate_engine_params TEXT, original_text TEXT, translation TEXT)")
+            original=root/"uploads"/job_id/"input.pdf"
+            original.parent.mkdir(parents=True)
+            original.write_bytes(b"fake synthetic pdf")
+            with patch.object(main,"ENGINE_CACHE_DB",db),patch.object(main,"JOB_CACHE_ARCHIVE_DIR",store), \
+                 patch.object(main,"UPLOAD_DIR",str(root/"uploads")),patch.object(main,"OUTPUT_DIR",str(root/"outputs")), \
+                 patch.object(main,"WORK_DIR",str(root/"work")),patch.object(main,"LOG_DIR",str(root/"logs")):
+                main.ACTIVE_JOB_IDS.add(job_id)
+                try:
+                    response=await main.delete_job(job_id)
+                    self.assertEqual(response.status_code,409)
+                    self.assertIn(job_id,main.CANCEL_REQUESTED)
+                    self.assertTrue(original.exists(),"active job must not be acknowledged as deleted")
+                finally:
+                    main.ACTIVE_JOB_IDS.discard(job_id)
+                    main.CANCEL_REQUESTED.discard(job_id)
+
+    async def test_delete_during_real_agent_stream_cancels_then_erases(self):
+        job_id="synthetic_cancel_stream_job"
+        entered=asyncio.Event()
+        may_continue=asyncio.Event()
+        claims=0
+        calls=[]
+        async def stream(settings,input_path):
+            entered.set()
+            yield {"type":"progress_update","overall_progress":50,"phase":"processing"}
+            await may_continue.wait()
+            # A running translator can still deliver an event after delete was requested.
+            yield {"type":"finish","overall_progress":100,"phase":"completed"}
+        class MockClient:
+            def __init__(self,*a,**kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self,*a): return None
+            async def post(self,url,*,json=None,headers=None,**kw):
+                nonlocal claims
+                suffix=str(url).split("/agent")[-1]
+                calls.append(suffix)
+                if suffix=="/claim":
+                    claims+=1
+                    job={"id":job_id,"owner_type":"firebase","created_at":dt.datetime.now(dt.timezone.utc).isoformat(),
+                        "claimed_at":"2026-11-24T07:00:00.000Z",
+                        "provider_snapshots":[{"id":"g1","provider_type":"openai_compatible",
+                           "display_name":"Gemini Gateway","base_url":"https://pdftr.oligami.workers.dev/internal/gemini/v1",
+                           "model":"gemini-3.1-flash-lite","api_key":"synthetic"}]} if claims==1 else None
+                    return httpx.Response(200,json={"job":job},request=httpx.Request("POST",url))
+                return httpx.Response(200,json={"ok":True},request=httpx.Request("POST",url))
+        with tempfile.TemporaryDirectory(prefix="pdftr-delete-stream-") as tmp:
+            root=Path(tmp)
+            db=root/"cache.sqlite"
+            with sqlite3.connect(db) as con:
+                con.execute("CREATE TABLE _translationcache (id INTEGER PRIMARY KEY,translate_engine TEXT,translate_engine_params TEXT,original_text TEXT,translation TEXT)")
+            input_pdf=root/"uploads"/job_id/"input.pdf"
+            input_pdf.parent.mkdir(parents=True)
+            (root/"logs").mkdir()
+            input_pdf.write_bytes(b"synthetic PDF file")
+            with patch.object(main,"ENGINE_CACHE_DB",db),patch.object(main,"JOB_CACHE_ARCHIVE_DIR",root/"archives"), \
+                 patch.object(main,"UPLOAD_DIR",str(root/"uploads")),patch.object(main,"OUTPUT_DIR",str(root/"outputs")), \
+                 patch.object(main,"WORK_DIR",str(root/"work")),patch.object(main,"LOG_DIR",str(root/"logs")), \
+                 patch.object(main,"WAKE_EVENT",asyncio.Event()),patch.object(main,"do_translate_async_stream",stream), \
+                 patch.object(main.httpx,"AsyncClient",MockClient), \
+                 patch.dict(os.environ,{"WORKER_API_BASE_URL":"https://worker.example","AGENT_TOKEN":"synthetic-token"}):
+                task=asyncio.create_task(main.agent_loop())
+                deleting=None
+                try:
+                    await asyncio.wait_for(entered.wait(),timeout=3)
+                    self.assertIn(job_id,main.ACTIVE_JOB_IDS)
+                    deleting=asyncio.create_task(main.delete_job(job_id))
+                    await asyncio.sleep(0)
+                    self.assertFalse(deleting.done())
+                    self.assertTrue(input_pdf.exists())
+                    self.assertIn(job_id,main.CANCEL_REQUESTED)
+                    # Simulate a remote deletion HTTP request that times out
+                    # while the translator still owns the job. The cancel
+                    # request has already been registered in PC memory.
+                    deleting.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await deleting
+                    may_continue.set()
+                    async def await_stop():
+                        while job_id in main.ACTIVE_JOB_IDS:
+                            await asyncio.sleep(0.01)
+                    await asyncio.wait_for(await_stop(),timeout=5)
+                    self.assertFalse(input_pdf.exists(),"PC must self-clean even if remote DELETE disconnected")
+                    self.assertNotIn(job_id,main.ACTIVE_JOB_IDS)
+                    self.assertIn("/jobs/"+job_id+"/failed",calls)
+                    self.assertNotIn("/jobs/"+job_id+"/succeeded",calls)
+                finally:
+                    may_continue.set()
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError): await task
+                    if deleting is not None and not deleting.done(): deleting.cancel()
+                    main.ACTIVE_JOB_IDS.discard(job_id)
+                    main.ACTIVE_JOB_DONE.pop(job_id,None)
+                    main.CANCEL_REQUESTED.discard(job_id)
+                    router.ROUTER_STATES.pop(job_id,None)
+
+    async def test_delete_waits_for_cancellation_completion_before_ack(self):
+        job_id="synthetic_delete_waits_for_exit"
+        with tempfile.TemporaryDirectory(prefix="pdftr-delete-wait-") as temp:
+            root=Path(temp)
+            archive=root/"archive"
+            db=root/"cache.sqlite"
+            with sqlite3.connect(db) as con:
+                con.execute("CREATE TABLE _translationcache (id INTEGER PRIMARY KEY, translate_engine TEXT, translate_engine_params TEXT, original_text TEXT, translation TEXT)")
+            home=root/"uploads"/job_id
+            home.mkdir(parents=True)
+            (home/"input.pdf").write_bytes(b"synthetic placeholder")
+            completed=asyncio.Event()
+            with patch.object(main,"ENGINE_CACHE_DB",db), patch.object(main,"JOB_CACHE_ARCHIVE_DIR",archive), \
+                 patch.object(main,"UPLOAD_DIR",str(root/"uploads")),patch.object(main,"OUTPUT_DIR",str(root/"outputs")), \
+                 patch.object(main,"WORK_DIR",str(root/"work")),patch.object(main,"LOG_DIR",str(root/"logs")):
+                main.ACTIVE_JOB_IDS.add(job_id)
+                main.ACTIVE_JOB_DONE[job_id]=completed
+                try:
+                    deleting=asyncio.create_task(main.delete_job(job_id))
+                    await asyncio.sleep(0)
+                    self.assertFalse(deleting.done(),"must not report deletion while writer active")
+                    self.assertIn(job_id,main.CANCEL_REQUESTED)
+                    self.assertTrue((home/"input.pdf").exists())
+                    main.ACTIVE_JOB_IDS.discard(job_id)
+                    completed.set()
+                    response=await asyncio.wait_for(deleting,timeout=2)
+                    self.assertEqual(response.status_code,200)
+                    self.assertFalse(home.exists())
+                finally:
+                    if not deleting.done():deleting.cancel()
+                    main.ACTIVE_JOB_IDS.discard(job_id)
+                    main.ACTIVE_JOB_DONE.pop(job_id,None)
+                    main.CANCEL_REQUESTED.discard(job_id)
+
     async def test_deleted_job_scrubs_encrypted_archive_and_plaintext_cache(self):
         from job_cache_archive import archive_job_cache, job_archive_path
         from quota_defer import router_cache_model
