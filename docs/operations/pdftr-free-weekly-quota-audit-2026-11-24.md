@@ -1,3 +1,19 @@
+# 2026-11-24 JST CURRENT — Real repeated native Gemma4 API stability experiment (10 each)
+
+USER VERBATIM: 「10回とかやって安定性を確認してみて」
+
+Action: Existing protected Gateway native adapter (Cloudflare uploaded native version 4094c8d5-c69d-440c-9065-295575822b56) was temporarily attached to original production version b97295a0-f465-4936-80f4-7ab3d14e1b3e with old at 100% and native at 0% ordinary traffic, selected only through private localhost 127.0.0.1:8799 Service Binding and fixed version override header with existing dedicated PDFTR bearer loaded in memory. Google project API key retained solely in Cloudflare Secret; no public preview access. Auth health 200; anonymous health 401. Native generateContent with same short English technical-to-Japanese translation phrase for exactly 10 serialized calls on each model, alternating, stream=false, max_tokens=256, 5-second spacing, 55-second request deadline.
+
+REAL RESULTS: Gemma4 26B: **0 HTTP200 /10; 4 HTTP502, 6 HTTP503; 0 HTTP429; 0 timeout; median latency 970ms (failures)**. Gemma4 31B: **0 HTTP200 /10; 1 HTTP502, 9 HTTP503; 0 HTTP429; 0 timeout; median failure latency 814ms; max 30350ms**. 20 of 20 calls returned sanitized upstream_error and NO successful Japanese translation. 15 provider non-2xx 503; 5 HTTP502 statuses might originate from Google upstream or native-adapter invalid-response conversion and cannot be attributed without safer diagnostic differentiation. These failure latencies are NOT generation latency. Earlier separate native 31B one-off HTTP200 after33992ms remains valid historical positive evidence but not reproducible in the 10-attempt series. This is a short-interval, tiny sample, not a proof of universal 0% success probability; nevertheless it decisively fails any reasonable production PDFTR acceptance criterion for this tested environment.
+
+SOURCE-OF-TRUTH RAW MEASUREMENTS: /mnt/hdd/projects/gemini-worker-gateway/docs/experiments/gemma4-native-10x-evidence-20261124.jsonl (20 sanitized per-attempt rows); analysis report docs/experiments/gemma4-native-10x-report-20261124.md; central Gateway commit f279443a01affdc64684401db9c0c2de07771b04. No credentials preserved.
+
+CLEANUP VERIFIED: Old production Gateway b97295a0-f465-4936-80f4-7ab3d14e1b3e restored ALONE 100% by Cloudflare versions deploy; private Wrangler proxy and orphan workerd shut down; port8799 CLOSED, temporary proxy code removed; public anonymous /v1/models HTTP403; Gateway Git clean and post-record full 60/60 tests passed. PDFTR public fallback remains Ollama, no Free weekly cap/model/Secrets/project/billing modification. Candidate native version uploaded but inactive.
+
+CONCLUSION: DO NOT count Gemma4 26B or31B nominal 14,400 RPD toward deliverable PDFTR weekly Free pool. Both models were 0/10 in this real-provider repeatability test. Need either different production model or separate evidence of provider stability and safe diagnosis of ambiguous 502; do not deploy based on a single earlier success.
+
+STATUS: GEMMA4_NATIVE_10x_EACH_COMPLETED_WITH_ZERO_SUCCESS; PRODUCTION_RESTORED; PDFTR_CUTOVER_ACTIVE/PARTIAL.
+---
 # 2026-11-24 10:44 JST CURRENT — REAL Gemma4 native Google API test (Gateway 0% override)
 
 USER VERBATIM: 「ネイティブAPIもチェックして」
