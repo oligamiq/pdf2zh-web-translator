@@ -1,0 +1,45 @@
+{
+  "test_scope": "synthetic PDF only, real pdf2zh-next, localhost fake API",
+  "cold_home_1": "isolated-home-1",
+  "cold_home_2": "isolated-home-2",
+  "archive_ciphertext_file_size": 120003,
+  "archive_sha256": "563c005f1c804e75b9c23e65f2224d426838c62050dc42262dcade9b9b102332",
+  "plain_english_found_in_archive": false,
+  "archive_uses_aes256gcm": true,
+  "cache_rows_before_save": 35,
+  "archive_rows_saved": 35,
+  "plaintext_cache_rows_scrubbed_after_save": 35,
+  "rows_restored_into_second_cold_home": 35,
+  "api_calls_first": 49,
+  "api_calls_after_cold_restore": 2,
+  "outputs_verified": [
+    {
+      "run": 1,
+      "kind": "dual",
+      "file_bytes": 647216,
+      "sha256": "fd60f7442af0c2fdffe2d80ead070b9b1199ec089a1cfb04cdd9f847b55e8a05"
+    },
+    {
+      "run": 1,
+      "kind": "mono",
+      "file_bytes": 599927,
+      "sha256": "f221abecba4e45b52fe3ec8c0e24ec0eb6391055603b3e5e8e3e54d6a1940c7c"
+    },
+    {
+      "run": 2,
+      "kind": "dual",
+      "file_bytes": 647215,
+      "sha256": "ad198fba3520dfa2b499baad540d3a02dce794a0f7b10de74c8dd41551422ddd"
+    },
+    {
+      "run": 2,
+      "kind": "mono",
+      "file_bytes": 599927,
+      "sha256": "eec6dd37c63916fafac26cd1dfbc377864013454ea6cd77e4a4a75178e82d4fb"
+    }
+  ],
+  "plain_rows_after_run_1": 0,
+  "babeldoc_cache_rows_after_run_1": 0,
+  "plain_rows_after_run_2": 35,
+  "babeldoc_cache_rows_after_run_2": 0
+}
