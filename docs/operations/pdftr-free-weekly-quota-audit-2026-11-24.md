@@ -251,3 +251,12 @@ PDFTR's existing weekly D1 counter limits aggregate admitted request attempts bu
 4. Only with a grounded numeric value, set PDFTR_FREE_WEEKLY_REQUEST_LIMIT as part of a controlled release alongside separate Secrets, synthetic full PDF, privacy notice and rollback.
 
 STATUS: RESEARCHED / GOOGLE PROJECT NOT VISIBLE IN CURRENT AI STUDIO SESSION / NO NUMERIC CAP / NO PRODUCTION CHANGE.
+
+
+[2026-11-24 REAL GEMINI FREE TRANSLATION CANDIDATES VIA EXISTING GATEWAY]
+USER ORIGINAL VERBATIM: 「動作確認してみて」
+SCOPE: Real Google OpenAI-compatible API via protected PDFTR Gateway and localhost remote Service Binding; synthetic MR-WPT English paragraph, no user PDF, no production Gateway/PDFTR route change. Gateway source report docs/experiments/gemini-translation-models-20261124.md and sanitized 5-row JSONL in /mnt/hdd/projects/gemini-worker-gateway.
+OBSERVED: gemini-3.5-flash-lite 3/3 HTTP200, no thought leakage, 0.799–1.117s; gemini-3.1-flash-lite 3/3 HTTP200, no thought leakage, 1.063–2.077s. 3.5 changed Greek/symbol markup into LaTeX on this example; 3.1 preserved original literal η/k/E/V. gemini-3.8-flash 0/2, client timeouts at 55s default and 35s with low reasoning; do not claim Google HTTP error.
+LIMITS: Only one short synthetic paragraph, not real PDF E2E; no sustained performance/Free quota confirmation. Current model still gemini-3-flash-preview in staged PDFTR code and production remains Ollama. No model switchover, quotas or Secrets changed.
+STATUS: BOUNDED REAL PROVIDER API CHECK EXECUTED; MODEL SELECTION UNDECIDED; OVERALL PDFTR CUTOVER ACTIVE.
+[END REAL GEMINI CANDIDATES]
