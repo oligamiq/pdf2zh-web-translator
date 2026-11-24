@@ -3,4 +3,6 @@ uvicorn
 httpx
 pydantic
 aiofiles
-pdf2zh-next
+pdf2zh-next==2.10.2
+babeldoc==0.7.1
+cryptography>=43,<47

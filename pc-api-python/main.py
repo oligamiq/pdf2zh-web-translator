@@ -7,6 +7,7 @@ import asyncio
 import logging
 import re
 import secrets
+import time
 import unicodedata
 from urllib.parse import quote
 from typing import Optional, Dict, Any
@@ -22,6 +23,10 @@ from pdf2zh_next.high_level import do_translate_async_stream, SettingsModel
 import math
 from router import handle_router_request, ROUTER_STATES
 from quota_defer import quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
+from job_cache_archive import (
+    archive_expiry_for_claim, archive_job_cache, restore_job_cache,
+    purge_job_cache, sweep_expired_archives, scrub_stale_router_cache,
+)
 
 app = FastAPI()
 
@@ -49,6 +54,8 @@ UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
 OUTPUT_DIR = os.path.join(DATA_DIR, "outputs")
 LOG_DIR = os.path.join(DATA_DIR, "logs")
 WORK_DIR = os.path.join(DATA_DIR, "work")
+JOB_CACHE_ARCHIVE_DIR = os.path.join(DATA_DIR, "cache", "pdftr-job-archives")
+ENGINE_CACHE_DB = os.path.join(os.path.expanduser("~"), ".cache", "pdf2zh_next", "cache.v1.db")
 
 for d in [UPLOAD_DIR, OUTPUT_DIR, LOG_DIR, WORK_DIR]:
     os.makedirs(d, exist_ok=True)
@@ -193,6 +200,11 @@ async def download_output(job_id: str, type: str = "zip", filename: str = "trans
 @app.post("/internal/files/{job_id}/delete")
 async def delete_job(job_id: str):
     validate_job_id(job_id)
+    try:
+        purge_job_cache(job_id, ENGINE_CACHE_DB, JOB_CACHE_ARCHIVE_DIR)
+    except Exception:
+        logger.exception("Failed to remove private job translation cache")
+        return JSONResponse({"error": "cache_cleanup_failed"}, status_code=503)
     for d in [UPLOAD_DIR, OUTPUT_DIR, WORK_DIR]:
         shutil.rmtree(os.path.join(d, job_id), ignore_errors=True)
     zip_file = os.path.join(WORK_DIR, f"{job_id}.zip")
@@ -287,10 +299,22 @@ async def agent_loop():
         return
         
     logger.info(f"Agent loop started, polling: {worker_api}")
-    
+    try:
+        scrubbed = scrub_stale_router_cache(ENGINE_CACHE_DB)
+        if scrubbed:
+            logger.info("Scrubbed %d stale plaintext router cache rows on agent start", scrubbed)
+    except Exception as exc:
+        # Cache persistence is opt-in; no cache should prevent ordinary
+        # conversion, but never pretend an unsuccessful scrub occurred.
+        logger.warning("Startup translation cache scrub failed: %s", type(exc).__name__)
+
     async with httpx.AsyncClient(timeout=30.0) as client:
         while True:
             WAKE_EVENT.clear()
+            try:
+                sweep_expired_archives(JOB_CACHE_ARCHIVE_DIR, int(time.time()))
+            except Exception as exc:
+                logger.warning("PDFTR cache expiry sweep failed: %s", type(exc).__name__)
             while True:
                 try:
                     resp = await client.post(
@@ -308,7 +332,22 @@ async def agent_loop():
                     
                     job_id = job["id"]
                     logger.info(f"Claimed job: {job_id}")
-                
+
+                    cache_secret = os.environ.get("PDFTR_TRANSLATION_CACHE_KEY_HEX", "")
+                    cache_expiry = (archive_expiry_for_claim(job, int(time.time()))
+                                    if cache_secret else None)
+                    if cache_secret and cache_expiry is not None:
+                        try:
+                            restored = restore_job_cache(
+                                job_id, int(time.time()), cache_secret,
+                                ENGINE_CACHE_DB, JOB_CACHE_ARCHIVE_DIR,
+                            )
+                            if restored:
+                                logger.info("Restored %d encrypted cached segments for job %s", restored, job_id)
+                        except Exception as exc:
+                            logger.warning("Job %s encrypted cache restore skipped: %s",
+                                           job_id, type(exc).__name__)
+
                     error = None
                     from collections import deque
                     log_tail = deque(maxlen=100)
@@ -739,7 +778,20 @@ async def agent_loop():
                                     logger.warning(f"Failed to flush stats: {e}")
 
                         quota_deferred = False
+                        archived_rows = 0
                         if quota_wait_seconds is not None:
+                            if cache_secret and cache_expiry is not None:
+                                try:
+                                    archived_rows = archive_job_cache(
+                                        job_id, cache_expiry, cache_secret,
+                                        ENGINE_CACHE_DB, JOB_CACHE_ARCHIVE_DIR,
+                                    )
+                                    if archived_rows:
+                                        logger.info("Sealed %d cached segments for deferred job %s",
+                                                    archived_rows, job_id)
+                                except Exception as exc:
+                                    logger.warning("Job %s encrypted cache archive skipped: %s",
+                                                   job_id, type(exc).__name__)
                             try:
                                 await request_quota_deferral(
                                     client, worker_api, agent_token, job_id, quota_wait_seconds,
@@ -776,6 +828,22 @@ async def agent_loop():
                                 response.raise_for_status()
                             except Exception as e:
                                 logger.error(f"failed to report failure: {e}")
+
+                        # Only discard plaintext after a durable encrypted
+                        # archive exists; a deferred job without one can still
+                        # benefit from its ephemeral same-container cache.
+                        if not quota_deferred or archived_rows:
+                            try:
+                                purged = purge_job_cache(
+                                    job_id, ENGINE_CACHE_DB, JOB_CACHE_ARCHIVE_DIR,
+                                    delete_archive=not quota_deferred,
+                                )
+                                if purged:
+                                    logger.info("Scrubbed %d cached plaintext segments for job %s",
+                                                purged, job_id)
+                            except Exception as exc:
+                                logger.error("Cache scrub failed for job %s: %s",
+                                             job_id, type(exc).__name__)
                     except Exception as e:
                         import traceback
                         logger.error(f"Agent loop job error: {e}")
