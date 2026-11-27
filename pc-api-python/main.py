@@ -23,7 +23,7 @@ import httpx
 import aiofiles
 
 from pdf2zh_next.high_level import SettingsModel
-from native_translation_lifecycle import managed_translation_stream as do_translate_async_stream, native_writer_active
+from native_translation_lifecycle import managed_translation_stream as do_translate_async_stream, native_writer_active, quota_interruptible_stream
 import math
 from router import handle_router_request, ROUTER_STATES
 from quota_defer import quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
@@ -664,6 +664,7 @@ async def agent_loop():
                         router_token = secrets.token_urlsafe(32)
                         ROUTER_STATES[job_id] = {
                             "token": router_token,
+                            "quota_defer_event": asyncio.Event(),
                             "providers": provider_snapshots,
                             "stats": {},
                             "consecutive_router_failures": 0,
@@ -758,7 +759,11 @@ async def agent_loop():
                             )
 
                             try:
-                                async with aclosing(do_translate_async_stream(settings, input_path)) as events:
+                                quota_event = (ROUTER_STATES[job_id]["quota_defer_event"]
+                                               if router_used_val else None)
+                                async with aclosing(quota_interruptible_stream(
+                                    do_translate_async_stream(settings, input_path), quota_event,
+                                )) as events:
                                     async for event in events:
                                         if job_id in CANCEL_REQUESTED:
                                             raise RuntimeError("Job cancellation requested during translation")
@@ -946,6 +951,10 @@ async def agent_loop():
                         quota_deferred = False
                         archived_rows = 0
                         if quota_wait_seconds is not None:
+                            if native_writer_active():
+                                # A failed shutdown must not claim a durable checkpoint
+                                # or scrub the cache while a native writer survives.
+                                raise RuntimeError("Native writer still active; refusing quota deferral")
                             if cache_secret and cache_expiry is not None:
                                 try:
                                     archived_rows = archive_job_cache(

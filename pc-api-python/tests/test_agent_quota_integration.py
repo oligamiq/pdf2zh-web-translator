@@ -267,6 +267,7 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
         records = []
         claimed = False
         engine_calls = []
+        native_stopped = asyncio.Event()
 
         class MockClient:
             def __init__(self, *a, **kw):
@@ -312,8 +313,15 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
                         "openai", json.dumps({"model": __import__("quota_defer").router_cache_model("synthetic_quota_job")}),
                         "PRIVATE SYNTHETIC CACHE VALUE", "日本語キャッシュ"
                     ))
-                yield {"type": "progress_update", "overall_progress": 37, "phase": "processing"}
-                raise RuntimeError("simulated Gemini quota 429")
+                try:
+                    yield {"type": "progress_update", "overall_progress": 37, "phase": "processing"}
+                    # The native library can retry 429 a hundred times without
+                    # another progress event. Do not depend on eventual finish.
+                    signal=router.ROUTER_STATES["synthetic_quota_job"].get("quota_defer_event")
+                    if signal is not None: signal.set()
+                    await asyncio.Event().wait()
+                finally:
+                    native_stopped.set()
             raise AssertionError("alternative provider must not execute for quota exhaustion")
 
         with tempfile.TemporaryDirectory(prefix="pdftr-quota-agent-") as tmp:
@@ -331,6 +339,7 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
                 task = asyncio.create_task(main.agent_loop())
                 try:
                     await asyncio.wait_for(terminal_event.wait(), timeout=4)
+                    self.assertTrue(native_stopped.is_set(), "defer before native writer shutdown")
                 finally:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

@@ -134,7 +134,7 @@ class QuotaDeferTests(unittest.TestCase):
                     {"id": "backup", "base_url": "https://backup.example/v1",
                      "api_key": "opaque", "model": "other-model", "display_name": "Backup"},
                 ],
-                "stats": {}, "consecutive_router_failures": 0,
+                "stats": {}, "consecutive_router_failures": 0, "quota_defer_event": asyncio.Event(),
             }
             try:
                 with patch.object(router, "is_public_provider_url", allow_url), patch.object(router.httpx, "AsyncClient", new_client):
@@ -144,6 +144,7 @@ class QuotaDeferTests(unittest.TestCase):
                 self.assertEqual(reply.headers.get("Retry-After"), "3600")
                 self.assertEqual(len(called), 1)
                 self.assertEqual(router.ROUTER_STATES["example"]["quota_defer_seconds"], 3600)
+                self.assertTrue(router.ROUTER_STATES["example"]["quota_defer_event"].is_set())
                 self.assertEqual(router.ROUTER_STATES["example"]["stats"]["gateway"]["rate_limit_count"], 1)
             finally:
                 router.ROUTER_STATES.pop("example", None)

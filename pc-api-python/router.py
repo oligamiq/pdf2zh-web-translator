@@ -153,6 +153,9 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
                 if resp.status_code == 429 and is_gemini_gateway_route(base_url):
                     retry_seconds = quota_retry_after_seconds(resp.headers.get("retry-after"))
                     state["quota_defer_seconds"] = retry_seconds
+                    quota_event = state.get("quota_defer_event")
+                    if isinstance(quota_event, asyncio.Event):
+                        quota_event.set()
                     # Do not spend another provider's quota while this translation awaits
                     # the Free Gemini capacity reset.
                     state["consecutive_router_failures"] = state.get("consecutive_router_failures", 0) + 1

@@ -62,3 +62,43 @@ async def managed_translation_stream(settings, file):
     finally:
         if native_writer_active():
             raise RuntimeError("Native translation process has not stopped")
+
+
+async def quota_interruptible_stream(stream, quota_event):
+    """Stop a stalled native writer when the authenticated router sees quota429.
+
+    The pinned OpenAI translator retries RateLimitError up to 100 times per
+    segment. Await both the pending native progress and quota notification,
+    then await generator shutdown before the agent archives or defers.
+    """
+    async with aclosing(stream) as events:
+        if quota_event is None:
+            async for item in events:
+                yield item
+            return
+        waiter = asyncio.create_task(quota_event.wait())
+        try:
+            while True:
+                if quota_event.is_set():
+                    raise RuntimeError("Gemini Free quota wait required")
+                pending = asyncio.create_task(anext(events))
+                try:
+                    await asyncio.wait({pending, waiter}, return_when=asyncio.FIRST_COMPLETED)
+                    if quota_event.is_set():
+                        raise RuntimeError("Gemini Free quota wait required")
+                    try:
+                        item = pending.result()
+                    except StopAsyncIteration:
+                        return
+                finally:
+                    if not pending.done():
+                        pending.cancel()
+                    # Never leave an __anext__ task writing after aclose; preserve
+                    # unexpected native errors, including failure to stop.
+                    with suppress(asyncio.CancelledError, StopAsyncIteration):
+                        await pending
+                yield item
+        finally:
+            waiter.cancel()
+            with suppress(asyncio.CancelledError):
+                await waiter
