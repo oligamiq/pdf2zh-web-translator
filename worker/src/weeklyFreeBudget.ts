@@ -52,7 +52,7 @@ Promise<{allowed:true;status:200}|{allowed:false;status:429|503;retryAfter?:numb
   const w=jstWeekWindow(nowMs);
   try{
     // One SQLite statement serializes all Free requests across all users/agents.
-    // A rejected request is not counted; an admitted upstream attempt is counted even on 429/5xx.
+    // Only the Gateway reserves admitted upstream attempts, including 429/5xx. If transport is interrupted after commit, conservatively retain the reservation.
     const result=await db.prepare(`
       INSERT INTO free_gateway_weekly_requests (week_start, used, updated_at)
       VALUES (?, 1, CURRENT_TIMESTAMP)

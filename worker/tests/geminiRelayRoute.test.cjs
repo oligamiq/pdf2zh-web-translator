@@ -16,14 +16,16 @@ test('PDFTR public Worker routes authenticated streaming request into internal G
   PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'5',
   CORS_ORIGIN:'https://pdftr.pages.dev', PUBLIC_RATE_LIMIT_SALT:'test-salt',
   PDFTR_GEMINI_PROXY_TOKEN:'proxy-token-for-PC',GEMINI_GATEWAY_BEARER:'gateway-token',
-  GEMINI_GATEWAY:{fetch:async request=>{calls++;assert.equal(new URL(request.url).pathname,'/v1/chat/completions');
+  GEMINI_GATEWAY:{fetch:async request=>{calls++;assert.equal(new URL(request.url).pathname,'/v1/pdftr/chat/completions');
     assert.equal(request.headers.get('Authorization'),'Bearer gateway-token');
+    const reserve=await worker.fetch(new Request('https://pdftr.internal/internal/gemini/budget/reserve',{method:'POST',headers:{Authorization:'Bearer gateway-token'}}),env,{waitUntil(){}});assert.equal(reserve.status,204);
     return new Response('data: hello\\n\\ndata: [DONE]\\n\\n',{status:200,headers:{'Content-Type':'text/event-stream'}});}}
  };
  const req=(token)=>new Request('https://pdftr.oligami.workers.dev/internal/gemini/v1/chat/completions',{
   method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Accept':'text/event-stream'},
   body:JSON.stringify({model:'gemini-3.1-flash-lite',stream:true,messages:[{role:'user',content:'Hello'}]})
  });
+ const badMeter=await worker.fetch(new Request('https://pdftr.internal/internal/gemini/budget/reserve',{method:'POST',headers:{Authorization:'Bearer proxy-token-for-PC'}}),env,{waitUntil(){}});assert.equal(badMeter.status,401);assert.equal(dbRows.size,0);
  const unauthorized=await worker.fetch(req('not-correct'),env,{waitUntil(){}});
  assert.equal(unauthorized.status,401);assert.equal(calls,0);
  const ok=await worker.fetch(req('proxy-token-for-PC'),env,{waitUntil(){}});

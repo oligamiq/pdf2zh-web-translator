@@ -1,4 +1,4 @@
-import { reserveWeeklyRequest, type BudgetDatabase } from './weeklyFreeBudget';
+import { reserveWeeklyRequest, parseWeeklyLimit, type BudgetDatabase } from './weeklyFreeBudget';
 type ServiceTarget = { fetch(input: Request): Promise<Response> };
 export type GeminiRelayEnv = {
   GEMINI_GATEWAY?: ServiceTarget;
@@ -9,7 +9,8 @@ export type GeminiRelayEnv = {
 };
 
 const targetPath='/internal/gemini/v1/chat/completions';
-const internalEndpoint='https://gemini-gateway.internal/v1/chat/completions';
+const internalEndpoint='https://gemini-gateway.internal/v1/pdftr/chat/completions';
+const meterPath='/internal/gemini/budget/reserve';
 
 function sameToken(actual: unknown, expected: string): boolean {
   if(typeof actual!=='string'||actual.length!==expected.length)return false;
@@ -31,14 +32,9 @@ export async function proxyGeminiChat(request: Request,env: GeminiRelayEnv): Pro
   if(!sameToken(supplied,'Bearer '+env.PDFTR_GEMINI_PROXY_TOKEN))return err(401,'unauthorized');
   if(request.method!=='POST')return err(405,'method_not_allowed');
   if(!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/json'))return err(415,'unsupported_media_type');
-  const admission=await reserveWeeklyRequest(env.DB,env.PDFTR_FREE_WEEKLY_REQUEST_LIMIT);
-  if(!admission.allowed) {
-    if(admission.status===429){
-      const headers=new Headers({'Cache-Control':'no-store','Retry-After':String(admission.retryAfter)});
-      return Response.json({error:{code:'free_weekly_quota_exhausted',message:'Weekly shared Free translation quota exhausted'}},{status:429,headers});
-    }
-    return err(503,'free_weekly_quota_unavailable');
-  }
+  // The versioned Gateway route reserves one attempt through the authenticated callback below.
+  // Never precharge here or fall back to an unmetered legacy route.
+  if(!env.DB||parseWeeklyLimit(env.PDFTR_FREE_WEEKLY_REQUEST_LIMIT)===null)return err(503,'free_weekly_quota_unavailable');
   const headers=new Headers({
     Authorization:'Bearer '+env.GEMINI_GATEWAY_BEARER,
     'Content-Type':'application/json',
@@ -57,4 +53,22 @@ export async function proxyGeminiChat(request: Request,env: GeminiRelayEnv): Pro
   } catch {
     return err(502,'gateway_unreachable');
   }
+}
+
+/** Gateway-only reservation callback: one atomic D1 reservation per admitted Google attempt. */
+export async function reserveGeminiAttempt(request: Request,env: GeminiRelayEnv): Promise<Response> {
+  if(new URL(request.url).pathname!==meterPath)return err(404,'not_found');
+  if(!env.GEMINI_GATEWAY_BEARER)return err(503,'configuration_error');
+  if(!sameToken(request.headers.get('Authorization'),'Bearer '+env.GEMINI_GATEWAY_BEARER))return err(401,'unauthorized');
+  if(request.method!=='POST')return err(405,'method_not_allowed');
+  if(request.signal.aborted)return err(499,'request_cancelled');
+  const admission=await reserveWeeklyRequest(env.DB,env.PDFTR_FREE_WEEKLY_REQUEST_LIMIT);
+  if(!admission.allowed) {
+    if(admission.status===429){
+      const headers=new Headers({'Cache-Control':'no-store','Retry-After':String(admission.retryAfter)});
+      return Response.json({error:{code:'free_weekly_quota_exhausted',message:'Weekly shared Free translation quota exhausted'}},{status:429,headers});
+    }
+    return err(503,'free_weekly_quota_unavailable');
+  }
+  return new Response(null,{status:204,headers:{'Cache-Control':'no-store'}});
 }

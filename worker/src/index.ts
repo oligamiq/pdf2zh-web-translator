@@ -3,7 +3,7 @@ import { cors } from 'hono/cors'
 import { createRemoteJWKSet, jwtVerify, createLocalJWKSet } from 'jose'
 import { isRetentionExemptIdentity, isServiceLimitExemptIdentity, retentionDaysForScope, usageLimitsForScope, pdfViewTokenMessage, isExpiredAt } from './retention'
 import { publicFallbackProviderPlan, publicFallbackApiKeys, publicFallbackProviderTuning, publicFallbackRouteReady } from './publicFallback'
-import { proxyGeminiChat } from './geminiRelay'
+import { proxyGeminiChat, reserveGeminiAttempt } from './geminiRelay'
 import { readWeeklyBudget, parseWeeklyLimit } from './weeklyFreeBudget'
 
 function isOpenAICompatibleProvider(providerType: string | null | undefined): boolean {
@@ -388,6 +388,8 @@ app.get('/health/pc-api', async (c) => {
 
 // Authentication is enforced by proxyGeminiChat. Never accept an unauthenticated LLM request.
 app.post('/internal/gemini/v1/chat/completions', (c) => proxyGeminiChat(c.req.raw,c.env));
+// Only the dedicated Gateway bearer can reserve a Free upstream attempt.
+app.post('/internal/gemini/budget/reserve', (c) => reserveGeminiAttempt(c.req.raw,c.env));
 
 app.get('/healthz', (c) => {
   return c.json({
