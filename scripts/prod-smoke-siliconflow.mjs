@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Production smoke test: API-key-free public provider chain connectivity
+// Production smoke test: verify the approved public Gemini release contract
 //
 // Usage:
 //   PROD_SMOKE_TOKEN=<secret> node scripts/prod-smoke-siliconflow.mjs
@@ -12,6 +12,8 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import {assertGeminiJob,assertWeeklyBudget,assertTranslatedPdf,expectedModel,expectedWeeklyLimit} from './prod-smoke-gemini-contract.mjs';
+class SmokeFailure extends Error {}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -72,6 +74,18 @@ async function main() {
 
   // --- Full PDF translation pipeline ---
   console.log('2. Testing full PDF translation pipeline with the public free-tier chain...');
+  // Reject an old or incompletely configured release before submitting a job.
+  try {
+    const response=await fetch(`${WORKER_URL}/limits`);
+    if(!response.ok)throw Error('limits unavailable');
+    assertWeeklyBudget(await response.json());
+    summary += `- Approved shared weekly request limit: ${expectedWeeklyLimit}\n`;
+  }catch{
+    console.error('Production Gemini weekly budget did not match [quota_assert_failed]');
+    writeSummary(summary+'\n### Failed: quota_assert_failed');
+    throw new SmokeFailure();
+  }
+
   const fixturePath = path.join(__dirname, 'fixtures', 'smoke-paragraph.pdf');
   const MOCK_PDF = fs.readFileSync(fixturePath);
 
@@ -121,6 +135,7 @@ async function main() {
     }
   }
 
+  try {
   // Poll until completion
   console.log('   Polling job status...');
   let jobStatus = 'queued';
@@ -139,7 +154,7 @@ async function main() {
       }
       summary += `\nNext action: Check pc-api python logs to see why it stalled.`;
       writeSummary(summary);
-      process.exit(1);
+      throw new SmokeFailure();
     }
 
     await new Promise(resolve => setTimeout(resolve, 5000));
@@ -191,67 +206,29 @@ async function main() {
     summary += `\nNext action: Check the backend logs for detailed stack trace.`;
     
     writeSummary(summary);
-    process.exit(1);
+    throw new SmokeFailure();
   }
 
   console.log('   ✅ Job completed successfully');
   summary += '- ✅ job completed\n';
   
-  console.log('   Verifying job execution metadata (provider/engine/routing)...');
-  const verifyResp = await fetch(`${WORKER_URL}/public/jobs/${jobId}?receipt=${receipt}`);
-  const jobResult = await verifyResp.json();
-  const metadata = jobResult.execution_metadata || {};
-  
-  const allowedRoutes = [
-    {
-      name: 'Ollama Cloud free-tier pool',
-      route: 'router',
-      router_used: true,
-      provider: 'router_mixed',
-      engine: 'OpenAICompatible',
-    },
-    {
-      name: 'native SiliconFlow fallback',
-      route: 'pdf2zh_native',
-      router_used: false,
-      provider: 'siliconflow_free',
-      engine: 'SiliconFlowFree',
-    },
-  ];
-
-  const matchedRoute = allowedRoutes.find(route =>
-    route.route === metadata.route &&
-    route.router_used === metadata.router_used &&
-    route.provider === metadata.provider &&
-    route.engine === metadata.engine
-  );
-
-  const expectedSha = process.env.EXPECTED_GIT_SHA || '';
-  const missingLogs = [];
-  if (!matchedRoute) {
-    missingLogs.push(
-      `Unexpected route tuple provider=${metadata.provider}, engine=${metadata.engine}, route=${metadata.route}, router_used=${metadata.router_used}`
-    );
+  console.log('   Verifying exact Gemini route and successful provider counters...');
+  try {
+    const jobUrl=`${WORKER_URL}/public/jobs/${jobId}`;
+    const verifyResp=await fetch(`${jobUrl}?receipt=${encodeURIComponent(receipt)}`);
+    const attemptsResp=await fetch(`${jobUrl}/attempts?receipt=${encodeURIComponent(receipt)}`);
+    if(!verifyResp.ok||!attemptsResp.ok)throw Error('job evidence unavailable');
+    const evidence=assertGeminiJob(await verifyResp.json(),await attemptsResp.json(),process.env.EXPECTED_GIT_SHA||'');
+    console.log(`   Gemini provider success count: ${evidence.successCount}`);
+    summary += `- ${expectedModel}: ${evidence.successCount} successful router requests, no fallback or failed segments\n`;
+    const limits=await fetch(`${WORKER_URL}/limits`);
+    if(!limits.ok)throw Error('limits unavailable');
+    assertWeeklyBudget(await limits.json());
+  }catch{
+    console.error('Production Gemini provider/usage evidence mismatch [route_assert_failed]');
+    writeSummary(summary+'\n### Failed: route_assert_failed');
+    throw new SmokeFailure();
   }
-  if (expectedSha && metadata.backend_git_sha !== expectedSha) {
-    missingLogs.push(`Expected backend_git_sha=${expectedSha}, got ${metadata.backend_git_sha}`);
-  }
-
-  if (missingLogs.length > 0) {
-    console.error(`   ❌ Verification failed: execution_metadata mismatch [route_assert_failed]`);
-    missingLogs.forEach(m => console.error(`      - ${m}`));
-    
-    summary += `\n### ❌ Failed: route_assert_failed\n`;
-    summary += `The following execution_metadata values mismatched:\n`;
-    missingLogs.forEach(m => summary += `- \`${m}\`\n`);
-    summary += `\n**Safe Log Tail**:\n\`\`\`\n${cleanLogTail(jobResult.log_tail || '')}\n\`\`\`\n`;
-    summary += `\nNext action: Verify pc-api-python route logging logic.`;
-    writeSummary(summary);
-    process.exit(1);
-  }
-  
-  console.log(`      ✅ Execution metadata verification passed (${matchedRoute?.name || 'accepted route'})`);
-  summary += `- ✅ execution_metadata route assert ok (${matchedRoute?.name || 'accepted route'})\n`;
 
   // Verify downloads
   console.log('   Verifying downloads...');
@@ -267,11 +244,12 @@ async function main() {
         downloadOk = false;
         break;
       }
-      console.log(`      ✅ ${type}.pdf is accessible`);
+      assertTranslatedPdf(type,Buffer.from(await resp.arrayBuffer()));
+      console.log(`      ${type}.pdf parsed and Japanese text verified`);
       summary += `- ✅ ${type} PDF ok\n`;
     } catch (err) {
-      console.error(`   ❌ Failed to download ${type} PDF: ${err.message}`);
-      summary += `\n### ❌ Failed: pdf_download_failed\nError: ${err.message}\n`;
+      console.error(`   PDF validation failed [pdf_download_failed]: ${type}`);
+      summary += `\n### Failed: pdf_download_failed\n`;
       downloadOk = false;
       break;
     }
@@ -279,19 +257,30 @@ async function main() {
 
   if (!downloadOk) {
     writeSummary(summary);
-    process.exit(1);
+    throw new SmokeFailure();
   }
 
-  console.log('   Cleaning up smoke job...');
-  try {
-    const resp = await fetch(`${WORKER_URL}/public/jobs/${jobId}?receipt=${receipt}`, { method: 'DELETE' });
-    if (!resp.ok) {
-      console.warn(`   ⚠️ Failed to delete smoke job (HTTP ${resp.status})`);
-    } else {
-      console.log('      ✅ Job deleted');
+  } finally {
+    // Always attempt cleanup after a job is created, even on a failed assertion.
+    // A pending deletion (202) is not proof of deletion.
+    let deleted=false;
+    const jobUrl=`${WORKER_URL}/public/jobs/${jobId}?receipt=${encodeURIComponent(receipt)}`;
+    for(let n=0;n<6;n++){
+      try{
+        const resp=await fetch(jobUrl,{method:'DELETE'});
+        if(resp.status===200){
+          const check=await fetch(jobUrl);
+          if(check.status===403||check.status===404){deleted=true;break;}
+        }
+      }catch{/* bounded cleanup retry */}
+      if(n<5)await new Promise(resolve=>setTimeout(resolve,2000));
     }
-  } catch (err) {
-    console.warn(`   ⚠️ Failed to delete smoke job`);
+    if(!deleted){
+      console.error('Smoke job deletion not verified [cleanup_assert_failed]');
+      writeSummary(summary+'\n### Failed: cleanup_assert_failed');
+      throw new SmokeFailure();
+    }
+    summary += '- Smoke job deletion verified\n';
   }
 
   console.log('');
@@ -301,8 +290,9 @@ async function main() {
 }
 
 main().catch(err => {
-  console.error(`❌ Unexpected error [unknown]`, err);
-  writeSummary(`## ❌ Smoke Test Failed: unknown_error\nError: ${err.message}\nCheck logs for details.`);
+  if(err instanceof SmokeFailure){process.exitCode=1;return;}
+  console.error('Unexpected smoke failure [unknown]');
+  writeSummary(`## Smoke Test Failed: unknown_error\nCheck sanitized logs for details.`);
   process.exit(1);
 });
 

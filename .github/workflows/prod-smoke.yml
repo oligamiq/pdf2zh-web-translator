@@ -35,6 +35,9 @@ jobs:
         with:
           node-version: 24
 
+      - name: Install PDF validation tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+
       - name: Check smoke token
         env:
           PROD_SMOKE_TOKEN: ${{ secrets.PROD_SMOKE_TOKEN }}
@@ -63,7 +66,7 @@ jobs:
 
           failure_code="$(
             grep -Eo \
-              '\[(missing_smoke_token|backend_health_failed|d1_timeout|smoke_job_create_failed|job_timeout|pdf_parse_no_paragraphs|babeldoc_parse_failed|pdf2zh_siliconflowfree_failed|job_failed|route_assert_failed|pdf_download_failed|unknown)\]' \
+              '\[(missing_smoke_token|backend_health_failed|d1_timeout|smoke_job_create_failed|job_timeout|pdf_parse_no_paragraphs|babeldoc_parse_failed|pdf2zh_siliconflowfree_failed|job_failed|route_assert_failed|quota_assert_failed|pdf_download_failed|cleanup_assert_failed|unknown)\]' \
               /tmp/prod-smoke.raw.log |
               tail -n 1 |
               tr -d '[]' ||
