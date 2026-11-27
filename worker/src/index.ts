@@ -2,7 +2,7 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { createRemoteJWKSet, jwtVerify, createLocalJWKSet } from 'jose'
 import { isRetentionExemptIdentity, isServiceLimitExemptIdentity, retentionDaysForScope, usageLimitsForScope, pdfViewTokenMessage, isExpiredAt } from './retention'
-import { publicFallbackProviderPlan, publicFallbackApiKeys, publicFallbackProviderTuning, publicFallbackRouteReady } from './publicFallback'
+import { publicFallbackProviderPlan, publicFallbackApiKeys, publicFallbackProviderTuning, publicFallbackRouteReady, GEMINI_PROXY_BASE_URL } from './publicFallback'
 import { proxyGeminiChat, reserveGeminiAttempt, readGeminiBudgetStatus, readGatewayWeeklyUsage } from './geminiRelay'
 import { parseWeeklyLimit, type WeeklyFreeState } from './weeklyFreeBudget'
 
@@ -973,7 +973,12 @@ app.get('/limits', async (c) => {
   // Shared Free pool belongs to PDFTR and is independent of per-user daily jobs.
   // Reading must not reserve a request or interfere with BYOK translation.
   let freeSharedWeeklyRequests: WeeklyFreeState | {status:'unavailable'} | null = null;
-  if (parseWeeklyLimit(c.env.PDFTR_FREE_WEEKLY_REQUEST_LIMIT)!==null) {
+  // A protected trial can have a separate configured budget while the public
+  // route is still Ollama. Never advertise that test allowance to Free users.
+  const publicGeminiActive = c.env.PUBLIC_FALLBACK_LLM_ENABLED === 'true'
+    && isOpenAICompatibleProvider(c.env.PUBLIC_FALLBACK_LLM_SOURCE)
+    && c.env.PUBLIC_FALLBACK_LLM_BASE_URL?.replace(/\/+$/, '') === GEMINI_PROXY_BASE_URL;
+  if (publicGeminiActive && parseWeeklyLimit(c.env.PDFTR_FREE_WEEKLY_REQUEST_LIMIT)!==null) {
     try {
       freeSharedWeeklyRequests=await readGatewayWeeklyUsage(c.env,c.req.raw.signal);
     } catch {

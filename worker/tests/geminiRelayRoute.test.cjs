@@ -14,6 +14,7 @@ test('PDFTR public Worker routes authenticated streaming request into internal G
  const env={
   DB:{prepare(sql){return {bind(...args){return {async run(){const [week,cap]=args;const n=dbRows.get(week)||0;if(n>=cap)return {meta:{changes:0}};dbRows.set(week,n+1);return {meta:{changes:1}};},async first(){return {used:dbRows.get(args[0])||0};}}}}}},
   PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'5',
+  PUBLIC_FALLBACK_LLM_ENABLED:'true',PUBLIC_FALLBACK_LLM_SOURCE:'openai_compatible',PUBLIC_FALLBACK_LLM_BASE_URL:'https://pdftr.oligami.workers.dev/internal/gemini/v1',PUBLIC_FALLBACK_LLM_MODEL:'gemini-3.1-flash-lite',
   CORS_ORIGIN:'https://pdftr.pages.dev', PUBLIC_RATE_LIMIT_SALT:'test-salt',
   PDFTR_GEMINI_PROXY_TOKEN:'proxy-token-for-PC',GEMINI_GATEWAY_BEARER:'gateway-token',
   GEMINI_GATEWAY:{fetch:async request=>{
@@ -44,5 +45,23 @@ test('PDFTR public Worker routes authenticated streaming request into internal G
   shared:limitData.free_shared_weekly_requests?.shared,
   unit:limitData.free_shared_weekly_requests?.unit
  },{limit:5,used:1,remaining:4,shared:true,unit:'gateway_requests'});
+ // Staged protected trials must not publish a test-only budget as the live
+ // public translation allowance while the public fallback is still Ollama.
+ for(const overrides of [
+  {PUBLIC_FALLBACK_LLM_BASE_URL:'https://ollama.com/v1',PUBLIC_FALLBACK_LLM_MODEL:'gemma4:31b-cloud'},
+  {PUBLIC_FALLBACK_LLM_ENABLED:'false'},
+  {PUBLIC_FALLBACK_LLM_SOURCE:'siliconflow_free'},
+  {PUBLIC_FALLBACK_LLM_BASE_URL:undefined}
+ ]){
+  const r=await worker.fetch(new Request('https://pdftr.oligami.workers.dev/limits'),{...env,...overrides},{waitUntil(){}});
+  assert.equal(r.status,200);assert.equal((await r.json()).free_shared_weekly_requests,null);
+ }
+ assert.equal(usageReads,1,'non-Gemini public route must not read or disclose test quota');
+ const unavailable=await worker.fetch(new Request('https://pdftr.oligami.workers.dev/limits'),{...env,PDFTR_FREE_WEEKLY_REQUEST_LIMIT:undefined},{waitUntil(){}});
+ assert.equal((await unavailable.json()).free_shared_weekly_requests,null);
+ // The protected internal status remains usable without advertising the trial.
+ const protectedTrial=await worker.fetch(new Request('https://pdftr.internal/internal/gemini/budget/status',{headers:{Authorization:'Bearer gateway-token'}}),{...env,PUBLIC_FALLBACK_LLM_BASE_URL:'https://ollama.com/v1'},{waitUntil(){}});
+ assert.equal(protectedTrial.status,200);assert.equal((await protectedTrial.json()).used,1);
+ assert.deepEqual([...dbRows.values()],[1]);
 
 });
