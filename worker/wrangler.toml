@@ -1,4 +1,6 @@
 name = "pdftr"
+workers_dev = true
+preview_urls = false
 account_id = "78b84e44c41e60c8ee9e383588185f25"
 main = "src/index.ts"
 compatibility_date = "2024-04-05"

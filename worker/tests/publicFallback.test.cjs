@@ -9,6 +9,12 @@ test('staged PDFTR Gemini fallback uses selected 3.1 Flash-Lite model',()=>{
  assert.match(config,/^PUBLIC_FALLBACK_LLM_MODEL\s*=\s*"gemini-3\.1-flash-lite"\s*$/m);
 });
 
+test('production worker stays enabled but inactive version previews are disabled',()=>{
+ const config=require('node:fs').readFileSync(require('node:path').join(__dirname,'../wrangler.toml'),'utf8');
+ assert.match(config,/^workers_dev\s*=\s*true\s*$/m);
+ assert.match(config,/^preview_urls\s*=\s*false\s*$/m);
+});
+
 test('siliconflow_free needs no endpoint, model, or API key', () => {
   assert.equal(publicFallbackConfigError('siliconflow_free', undefined, undefined, false), null);
   assert.deepEqual(publicFallbackProviderPlan('siliconflow_free', undefined, undefined, 0), [{
