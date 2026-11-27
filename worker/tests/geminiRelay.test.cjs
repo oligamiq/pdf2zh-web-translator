@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {proxyGeminiChat,reserveGeminiAttempt} = require('../.tmp/gemini-relay-test/geminiRelay.js');
+const {proxyGeminiChat,reserveGeminiAttempt,readGeminiBudgetStatus,readGatewayWeeklyUsage} = require('../.tmp/gemini-relay-test/geminiRelay.js');
 
 const url='https://pdftr.oligami.workers.dev/internal/gemini/v1/chat/completions';
 const body=JSON.stringify({model:'gemini-3.1-flash-lite',messages:[{role:'user',content:'Translate text'}],stream:true});
@@ -122,4 +122,25 @@ test('relay does not precharge; a gateway waiting for capacity spends no weekly 
 test('old gateway version missing metered route fails closed without spending budget or legacy fallback',async()=>{
  let calls=0;const e=env({GEMINI_GATEWAY:{fetch:async r=>{calls++;assert.equal(new URL(r.url).pathname,'/v1/pdftr/chat/completions');return new Response('not found',{status:404});}}});
  assert.equal((await proxyGeminiChat(makeRequest(),e)).status,404);assert.equal(calls,1);assert.equal(e.DB.rows.size,0);
+});
+
+
+const statusRequest=(token='gateway-client-secret',method='GET')=>new Request('https://pdftr.internal/internal/gemini/budget/status',{method,headers:{Authorization:'Bearer '+token}});
+test('weekly budget status callback is authorized, read-only, and reports missing configuration',async()=>{
+ const e=env({PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'2'});
+ assert.equal((await readGeminiBudgetStatus(statusRequest('pdftr-proxy-secret'),e)).status,401);
+ assert.equal((await readGeminiBudgetStatus(statusRequest('gateway-client-secret','POST'),e)).status,405);
+ assert.equal(e.DB.rows.size,0);
+ assert.equal((await reserveGeminiAttempt(meterRequest(),e)).status,204);
+ for(let i=0;i<2;i++){const r=await readGeminiBudgetStatus(statusRequest(),e);assert.equal(r.status,200);assert.equal(r.headers.get('Cache-Control'),'no-store');const j=await r.json();assert.equal(j.limit,2);assert.equal(j.used,1);assert.equal(j.remaining,1);assert.equal(j.shared,true);assert.equal(j.unit,'gateway_requests');}
+ assert.deepEqual([...e.DB.rows.values()],[1]);
+ assert.equal((await readGeminiBudgetStatus(statusRequest(),env({DB:undefined}))).status,503);
+ assert.equal((await readGeminiBudgetStatus(statusRequest(),env({PDFTR_FREE_WEEKLY_REQUEST_LIMIT:undefined}))).status,503);
+});
+test('public limits reader calls Gateway usage without using reserve, and rejects malformed or unavailable result',async()=>{
+ const week={limit:10,used:4,remaining:6,week_start:'2026-11-22T15:00:00.000Z',reset_at:'2026-11-29T15:00:00.000Z',unit:'gateway_requests',shared:true};let calls=0;
+ const e=env({GEMINI_GATEWAY:{fetch:async r=>{calls++;assert.equal(r.method,'GET');assert.equal(new URL(r.url).pathname,'/v1/usage');assert.equal(r.headers.get('Authorization'),'Bearer gateway-client-secret');return Response.json({client_id:'app-pdftr',free_shared_weekly_requests:{...week,private:'hidden'}});}}});
+ assert.deepEqual(await readGatewayWeeklyUsage(e),week);assert.equal(calls,1);assert.equal(e.DB.rows.size,0);
+ await assert.rejects(()=>readGatewayWeeklyUsage(env({GEMINI_GATEWAY:{fetch:async()=>Response.json({client_id:'app-pdftr',free_shared_weekly_requests:{...week,remaining:99}})}})));
+ await assert.rejects(()=>readGatewayWeeklyUsage(env({GEMINI_GATEWAY:{fetch:async()=>new Response('unavailable',{status:503})}})));
 });

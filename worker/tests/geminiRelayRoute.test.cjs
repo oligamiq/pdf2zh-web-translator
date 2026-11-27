@@ -9,14 +9,16 @@ test('PDFTR public Worker routes authenticated streaming request into internal G
  const outfile=path.join(root,'.tmp','gemini-integration-worker.mjs');
  await build({entryPoints:[path.join(root,'src','index.ts')],outfile,platform:'browser',format:'esm',bundle:true,logLevel:'silent',target:'es2022'});
  const {default:worker}=await import(pathToFileURL(outfile).href+'?fresh='+Date.now());
- let calls=0;
+ let calls=0,usageReads=0;
  const dbRows=new Map();
  const env={
   DB:{prepare(sql){return {bind(...args){return {async run(){const [week,cap]=args;const n=dbRows.get(week)||0;if(n>=cap)return {meta:{changes:0}};dbRows.set(week,n+1);return {meta:{changes:1}};},async first(){return {used:dbRows.get(args[0])||0};}}}}}},
   PDFTR_FREE_WEEKLY_REQUEST_LIMIT:'5',
   CORS_ORIGIN:'https://pdftr.pages.dev', PUBLIC_RATE_LIMIT_SALT:'test-salt',
   PDFTR_GEMINI_PROXY_TOKEN:'proxy-token-for-PC',GEMINI_GATEWAY_BEARER:'gateway-token',
-  GEMINI_GATEWAY:{fetch:async request=>{calls++;assert.equal(new URL(request.url).pathname,'/v1/pdftr/chat/completions');
+  GEMINI_GATEWAY:{fetch:async request=>{
+    if(new URL(request.url).pathname==='/v1/usage'){usageReads++;assert.equal(request.method,'GET');assert.equal(request.headers.get('Authorization'),'Bearer gateway-token');const status=await worker.fetch(new Request('https://pdftr.internal/internal/gemini/budget/status',{headers:{Authorization:'Bearer gateway-token'}}),env,{waitUntil(){}});assert.equal(status.status,200);return Response.json({client_id:'app-pdftr',free_shared_weekly_requests:await status.json()});}
+    calls++;assert.equal(new URL(request.url).pathname,'/v1/pdftr/chat/completions');
     assert.equal(request.headers.get('Authorization'),'Bearer gateway-token');
     const reserve=await worker.fetch(new Request('https://pdftr.internal/internal/gemini/budget/reserve',{method:'POST',headers:{Authorization:'Bearer gateway-token'}}),env,{waitUntil(){}});assert.equal(reserve.status,204);
     return new Response('data: hello\\n\\ndata: [DONE]\\n\\n',{status:200,headers:{'Content-Type':'text/event-stream'}});}}
@@ -33,7 +35,7 @@ test('PDFTR public Worker routes authenticated streaming request into internal G
  assert.equal((await ok.text()).includes('[DONE]'),true);assert.equal(calls,1);
  const limitResponse=await worker.fetch(new Request('https://pdftr.oligami.workers.dev/limits'),env,{waitUntil(){}});
  assert.equal(limitResponse.status,200);
- const limitData=await limitResponse.json();
+ const limitData=await limitResponse.json();assert.equal(usageReads,1);assert.deepEqual([...dbRows.values()],[1]);
  assert.equal(limitData.jobs_per_day,3);
  assert.deepEqual({
   limit:limitData.free_shared_weekly_requests?.limit,
