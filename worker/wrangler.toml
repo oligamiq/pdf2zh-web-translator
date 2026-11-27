@@ -33,6 +33,6 @@ PUBLIC_FALLBACK_LLM_MODEL = "gemini-3.1-flash-lite"
 # Google API keys remain ONLY in gemini-worker-gateway; no Ollama keys forwarded.
 # Keep native siliconflow_free as the final fallback.
 
-# Required before switching PDFTR Free Gemini production on:
-# PDFTR_FREE_WEEKLY_REQUEST_LIMIT = "<operator-approved-positive-integer>"
-# Do not invent a default or deploy before migration 0017 + actual quota decision.
+# Operator-approved 2026-11-28: one PDFTR-wide weekly attempt budget.
+# Gemini 3.1 Flash Lite is intended for dedicated PDFTR use.
+PDFTR_FREE_WEEKLY_REQUEST_LIMIT = "20000"
