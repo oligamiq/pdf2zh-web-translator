@@ -12,9 +12,11 @@ glyphs remain at source coordinates while translated text is reflowed.
 - Developer source branch: `investigate/pdftr-inline-image-anchors-20261128`
 - Pinned implementation commit: `6c1e95398c6061bcc808d306107cb18a492d8038`
 
-The staged Dockerfile downloads the pinned upstream source, checks its commit,
-verifies the patch hash, applies the patch, and builds a native extension against
-Debian Bookworm. The existing production Dockerfile remains unchanged.
+Both the default `pc-api-python/Dockerfile` **in this patch branch** and the
+explicit `Dockerfile.inline-math` download pinned upstream source, check its
+commit, verify the patch SHA-256, apply the patch, and build the native extension
+against Debian Bookworm. The original production checkout and running service
+are not changed by constructing this candidate.
 
 The upstream AGPL-3.0 license applies to this derivative BabelDOC code. Preserve
 and comply with applicable license and source-offer obligations when distributing
@@ -69,3 +71,50 @@ page 2: 684 image instances preserved, 137 moved; page 3: 133 preserved,
 This regression does **not** establish semantic translation quality or every
 paragraph's collision-free layout. Check rendered images on affected documents
 before a production release.
+
+## Test through the actual pdf2zh-next native translation subprocess
+
+The isolated offline smoke fixture checks both ordinary and JSON-batch OpenAI
+compatible prompt contracts. Importantly, the model prompt contains example
+placeholders that are **not** part of the translated document: an incorrect
+mock of this contract can silently generate extra formula glyphs. The protocol
+regression tests explicitly reject this behavior.
+
+Prepare a private test directory with the public, unmodified source PDF named
+`source-page-2.pdf` and the necessary BabelDOC models/fonts under
+`.cache/babeldoc`. Do not commit customer PDFs, cache files, credentials,
+or the generated PDF files. In a shell at the project root:
+
+```sh
+python3 -m unittest discover -s pc-api-python/tests \
+  -p 'test_inline_math_mock_protocol.py' -v
+docker build -f pc-api-python/Dockerfile \
+  -t pdftr-pc-api:inline-math-candidate ./pc-api-python
+docker run --rm --network none --cpus 2 --memory 4g \
+  -v "$PWD/pc-api-python/tests/fixtures:/fixture:ro" \
+  -v "/path/to/private/test-workdir:/work:rw" \
+  -e HOME=/work -e XDG_CACHE_HOME=/work/.cache \
+  -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+  --entrypoint /bin/sh pdftr-pc-api:inline-math-candidate \
+  /fixture/run_native_mock.sh
+python3 pc-api-python/tests/verify_babeldoc_inline_math_pdf.py \
+  /path/to/private/test-workdir/source-page-2.pdf \
+  /path/to/private/test-workdir/out-pdf2zh-mock/source-page-2.no_watermark.ja.mono.pdf \
+  --min-moved 100 --min-japanese 20
+```
+
+The mock responds only on loopback inside `--network none`, returns proper
+JSON array records for native LLM-only batches and ordinary text for small
+translation probes, and keeps original math placeholders intact. No external
+AI model or API key is required. The test deliberately inserts Japanese
+characters without performing a semantically accurate translation.
+
+Observed on the public paper's source page 2 in Debian Bookworm with
+pdf2zh-next 2.10.2 on 2026-11-29: seven mock HTTP requests, native child
+completed and exited, two PDFs generated; 684 image instances before and
+after, 663 small math-size images before and after, 137 images moved with
+text, no extra/duplicate image instances. The bilingual PDF is a side-by-side
+layout and should be assessed separately from the mono PDF.
+
+This test establishes the native translation call path and math placement
+but not real Gemini fidelity or a safe production deployment.
