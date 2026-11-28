@@ -1,9 +1,9 @@
 services:
   pc-api:
     build: !reset null
-    image: ghcr.io/oligamiq/pdf2zh-web-translator/pc-api:production
+    image: pdftr-pc-api:inline-math-3eff42f-validated
     labels:
-      - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.enable=false"
 
   watchtower:
     image: containrrr/watchtower
