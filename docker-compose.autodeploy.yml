@@ -1,7 +1,11 @@
 services:
   pc-api:
     build: !reset null
-    image: pdftr-pc-api:preflight-93cd762-candidate
+    image: pdftr-pc-api:ja-unicode-7284846-candidate
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
+
+  pc-api-port-forward:
     labels:
       - "com.centurylinklabs.watchtower.enable=false"
 
