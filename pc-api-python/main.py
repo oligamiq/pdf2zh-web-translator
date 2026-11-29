@@ -24,6 +24,7 @@ import aiofiles
 
 from pdf2zh_next.high_level import SettingsModel
 from native_translation_lifecycle import managed_translation_stream as do_translate_async_stream, native_writer_active, quota_interruptible_stream
+from translated_pdf_input import AlreadyTranslatedPDFError, reject_previously_translated_pdf
 import math
 from router import handle_router_request, ROUTER_STATES
 from quota_defer import quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
@@ -651,7 +652,12 @@ async def agent_loop():
                         log_path = os.path.join(LOG_DIR, f"{job_id}.log")
                     
                         os.makedirs(output_dir, exist_ok=True)
-                    
+
+                        # BabelDOC itself refuses its translated PDF outputs.
+                        # Reject once before selecting an API provider; record
+                        # an actionable reason in the user-visible job log.
+                        reject_previously_translated_pdf(input_path, log_path)
+
                         lang_in = job.get("lang_in", "en")
                         lang_out = job.get("lang_out", "ja")
                         watermark_output_mode = job.get("watermark_output_mode", "no_watermark")
@@ -1023,6 +1029,17 @@ async def agent_loop():
                             except Exception as exc:
                                 logger.error("Cache scrub failed for job %s: %s",
                                              job_id, type(exc).__name__)
+                    except AlreadyTranslatedPDFError as e:
+                        logger.info("Job %s rejected: already translated PDF input", job_id)
+                        log_tail.append(str(e))
+                        await report_progress(
+                            percent=0,
+                            phase="failed",
+                            message=str(e),
+                            status="failed",
+                            error_msg=str(e),
+                            log_tail=list(log_tail),
+                        )
                     except Exception as e:
                         import traceback
                         logger.error(f"Agent loop job error: {e}")
