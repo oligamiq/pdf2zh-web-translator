@@ -8,7 +8,7 @@ glyphs remain at source coordinates while translated text is reflowed.
 - Upstream: [BabelDOC](https://github.com/funstory-ai/BabelDOC), AGPL-3.0
 - Exact upstream commit: `d922e2b0c5a353bde8731921eb442c07ae75849d` (v0.7.1)
 - Local patch: `babeldoc-0.7.1-inline-image-math.patch`
-- Patch SHA-256: `966e14db53001c6e45eb21a3b3d342f444778ef2d981ca6955ce4a693db868f9`
+- Patch SHA-256: `407c4e78fde51f665c4bda38a0c3839967858907a8996a9c297b0b3c68ff5aae`
 - Developer source branch: `investigate/pdftr-inline-image-anchors-20261128`
 - Pinned implementation commit: `7992cac02ea5ec68b22ead7d82c2ac102c73bfd2`
 
@@ -227,3 +227,21 @@ are not silently changed. The added versioned cache key avoids reusing
 previously accepted mixed-language outputs. Whole-paper end-to-end with the
 new candidate still requires fresh verification and is NOT the same as
 production deployment.
+
+
+### Standalone page-3 radical: second independent bar failure (2026-11-30)
+Another source-page radical (full paper page3) uses root image glyph xref279
+at approximately (50.24, 542.34) with thin overbar (57.90, 542.40) to
+(69.90, 542.82), but its glyph group is *not* text-line anchored and does
+not reflow. The previous PDF output retained the images but dropped this
+vector (source page3 had 4 drawings, result had 3). The first image-anchored
+bar fix protects page2, not this separate standalone case. A new narrowly
+gated image-glyph coverage matcher now protects small horizontal vector bars
+that are >=70% supported by two or more tiny colocated image glyphs, without
+requiring a native text anchor; it rejects unrelated long table rules, large
+figures, or single-glyph false positives. Rust RED before helper creation,
+GREEN 9/9 pure matcher tests, source commit
+`9766bd2f4abf683ae291692fc567a0b9156cde45`. The
+`verify_fullpaper_acceptance.py` isolated QA additionally checks this
+standalone page3 bar while leaving ordinary non-formula line cleanup ON.
+No live production deployment occurred.
