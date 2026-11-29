@@ -69,10 +69,10 @@ index 6050e92..b2d264c 100644
      let mut ys = Vec::with_capacity(formula.pdf_character.len());
 diff --git a/rust/p2_stages/src/stages/inline_form_anchors.rs b/rust/p2_stages/src/stages/inline_form_anchors.rs
 new file mode 100644
-index 0000000..8e568ac
+index 0000000..d40aa94
 --- /dev/null
 +++ b/rust/p2_stages/src/stages/inline_form_anchors.rs
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,432 @@
 +//! Conservative source-layout matching for image glyphs within native-text lines.
 +//! No document mutation happens in this module.
 +
@@ -117,6 +117,20 @@ index 0000000..8e568ac
 +    pub form_index: usize,
 +    pub rect: Rect,
 +    pub is_image: bool,
++}
++
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct Curve {
++    pub curve_index: usize,
++    pub rect: Rect,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++pub(crate) struct CurveAnchor {
++    pub paragraph_index: usize,
++    pub composition_index: usize,
++    pub insert_before: usize,
++    pub curve_index: usize,
 +}
 +
 +#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -217,6 +231,91 @@ index 0000000..8e568ac
 +    }
 +    result.sort_unstable();
 +    result
++}
++
++/// Move only thin rule-shaped vectors that are visibly supported by at least
++/// two anchored image glyphs. Keep unrelated tables, underlines and figures in
++/// the original page graphics, never attach a rule by line proximity alone.
++pub(crate) fn match_curve_anchors(
++    anchors: &[Anchor],
++    images: &[Image],
++    curves: &[Curve],
++) -> Vec<CurveAnchor> {
++    let mut groups: std::collections::BTreeMap<(usize, usize, usize), Vec<Rect>> =
++        std::collections::BTreeMap::new();
++    for anchor in anchors {
++        if let Some(image) = images
++            .iter()
++            .find(|i| i.form_index == anchor.form_index && i.is_image)
++        {
++            groups
++                .entry((
++                    anchor.paragraph_index,
++                    anchor.composition_index,
++                    anchor.insert_before,
++                ))
++                .or_default()
++                .push(image.rect);
++        }
++    }
++    let mut matches = Vec::new();
++    for curve in curves {
++        let bar = curve.rect;
++        if !bar.is_valid() || bar.x2 - bar.x < 2.0 || bar.x2 - bar.x > 90.0 || bar.y2 - bar.y > 1.0
++        {
++            continue;
++        }
++        let mut best: Option<(f64, (usize, usize, usize))> = None;
++        for (key, glyphs) in &groups {
++            if glyphs.len() < 2 {
++                continue;
++            }
++            let min_x = glyphs.iter().map(|r| r.x).fold(f64::INFINITY, f64::min);
++            let max_x = glyphs
++                .iter()
++                .map(|r| r.x2)
++                .fold(f64::NEG_INFINITY, f64::max);
++            let min_y = glyphs.iter().map(|r| r.y).fold(f64::INFINITY, f64::min);
++            let max_y = glyphs
++                .iter()
++                .map(|r| r.y2)
++                .fold(f64::NEG_INFINITY, f64::max);
++            if bar.x < min_x - 1.0
++                || bar.x2 > max_x + 1.0
++                || bar.mid_y() < min_y - 1.0
++                || bar.mid_y() > max_y + 1.0
++            {
++                continue;
++            }
++            let supported = glyphs
++                .iter()
++                .filter_map(|g| {
++                    let width = g.x2.min(bar.x2) - g.x.max(bar.x);
++                    (width > 0.3).then_some(width)
++                })
++                .collect::<Vec<_>>();
++            if supported.len() < 2 {
++                continue;
++            }
++            let coverage = supported.iter().sum::<f64>() / (bar.x2 - bar.x);
++            if coverage < 0.70 {
++                continue;
++            }
++            if best.is_none_or(|(previous, _)| coverage > previous) {
++                best = Some((coverage, *key));
++            }
++        }
++        if let Some((_, (paragraph_index, composition_index, insert_before))) = best {
++            matches.push(CurveAnchor {
++                paragraph_index,
++                composition_index,
++                insert_before,
++                curve_index: curve.curve_index,
++            });
++        }
++    }
++    matches.sort_unstable();
++    matches
 +}
 +
 +#[cfg(test)]
@@ -333,6 +432,78 @@ index 0000000..8e568ac
 +        assert_eq!(got.len(), 1);
 +        assert_eq!(got[0].composition_index, 1);
 +    }
++
++    #[test]
++    fn radical_overbar_follows_the_image_formula_group() {
++        let images = [
++            Image {
++                rect: r(421.157, 559.524, 429.669, 569.583),
++                ..image(0, 421.157, 429.669)
++            },
++            Image {
++                rect: r(429.207, 561.420, 435.397, 568.287),
++                ..image(1, 429.207, 435.397)
++            },
++            Image {
++                rect: r(436.180, 561.323, 443.144, 568.384),
++                ..image(2, 436.180, 443.144)
++            },
++            Image {
++                rect: r(443.067, 559.823, 446.941, 564.569),
++                ..image(3, 443.067, 446.941)
++            },
++        ];
++        let anchors = (0..4)
++            .map(|form_index| Anchor {
++                paragraph_index: 179,
++                composition_index: 7,
++                insert_before: 3,
++                form_index,
++            })
++            .collect::<Vec<_>>();
++        let curves = [Curve {
++            curve_index: 42,
++            rect: r(428.82, 569.1, 447.24, 569.51998),
++        }];
++        let found = match_curve_anchors(&anchors, &images, &curves);
++        assert_eq!(
++            found,
++            vec![CurveAnchor {
++                paragraph_index: 179,
++                composition_index: 7,
++                insert_before: 3,
++                curve_index: 42,
++            }]
++        );
++    }
++
++    #[test]
++    fn excludes_long_rules_and_bars_not_supported_by_math_glyphs() {
++        let images = [image(0, 20.0, 25.0), image(1, 26.0, 31.0)];
++        let anchors = (0..2)
++            .map(|form_index| Anchor {
++                paragraph_index: 1,
++                composition_index: 0,
++                insert_before: 2,
++                form_index,
++            })
++            .collect::<Vec<_>>();
++        let curves = [
++            Curve {
++                curve_index: 1,
++                rect: r(10.0, 108.0, 200.0, 108.4),
++            },
++            Curve {
++                curve_index: 2,
++                rect: r(24.0, 125.0, 29.0, 125.5),
++            },
++            Curve {
++                curve_index: 3,
++                rect: r(20.0, 105.0, 31.0, 110.0),
++            },
++        ];
++        assert!(match_curve_anchors(&anchors, &images, &curves).is_empty());
++    }
 +}
 diff --git a/rust/p2_stages/src/stages/mod.rs b/rust/p2_stages/src/stages/mod.rs
 index e593ea9..d63b896 100644
@@ -347,19 +518,19 @@ index e593ea9..d63b896 100644
  pub mod paragraph_finder;
  pub mod paragraph_finder_inputs;
 diff --git a/rust/p2_stages/src/stages/styles_and_formulas.rs b/rust/p2_stages/src/stages/styles_and_formulas.rs
-index ddf7839..09ef5ea 100644
+index ddf7839..f636bf5 100644
 --- a/rust/p2_stages/src/stages/styles_and_formulas.rs
 +++ b/rust/p2_stages/src/stages/styles_and_formulas.rs
 @@ -1,4 +1,8 @@
  //! Serial formula/style classification on the M tree.
 +use super::inline_form_anchors::{
-+    Character as AnchorCharacter, Image as AnchorImage, Line as AnchorLine, Rect as AnchorRect,
-+    match_anchors,
++    Character as AnchorCharacter, Curve as AnchorCurve, Image as AnchorImage, Line as AnchorLine,
++    Rect as AnchorRect, match_anchors, match_curve_anchors,
 +};
  use super::styles_and_formulas_config::StylesAndFormulasConfig;
  use super::tree_metrics::*;
  use crate::shared::formula_helper as fh;
-@@ -1000,6 +1004,176 @@ fn style_group(
+@@ -1000,6 +1004,223 @@ fn style_group(
      }
      .into_value())
  }
@@ -444,6 +615,30 @@ index ddf7839..09ef5ea 100644
 +        return Ok(());
 +    }
 +
++    // The radical's overbar is a vector PdfCurve, not an image PdfForm.
++    // It was previously left in page graphics while its glyphs were reflowed.
++    let mut curves = Vec::<AnchorCurve>::new();
++    for i in 0..page.pdf_curve_len(v)? {
++        let curve = page.pdf_curve_at(v, i)?;
++        let Some(b) = curve.r#box(v)? else { continue };
++        curves.push(AnchorCurve {
++            curve_index: i,
++            rect: anchor_rect(&box_read(&b, v)?),
++        });
++    }
++    let curve_anchors = match_curve_anchors(&anchors, &images, &curves);
++    let mut by_curve_composition = BTreeMap::<(usize, usize), BTreeMap<usize, Vec<usize>>>::new();
++    let mut attached_curves = BTreeSet::new();
++    for a in &curve_anchors {
++        by_curve_composition
++            .entry((a.paragraph_index, a.composition_index))
++            .or_default()
++            .entry(a.insert_before)
++            .or_default()
++            .push(a.curve_index);
++        attached_curves.insert(a.curve_index);
++    }
++
 +    let mut by_composition = BTreeMap::<(usize, usize), BTreeMap<usize, Vec<usize>>>::new();
 +    let mut attached = BTreeSet::new();
 +    for a in &anchors {
@@ -485,12 +680,27 @@ index ddf7839..09ef5ea 100644
 +                        )?);
 +                        image_values.push(form.share(v)?);
 +                    }
++                    let mut curve_values = Vec::new();
++                    if let Some(curve_ids) = by_curve_composition
++                        .get(&(pi, ci))
++                        .and_then(|by_slot| by_slot.get(&ix))
++                    {
++                        for &id in curve_ids {
++                            let curve = page.pdf_curve_at(v, id)?;
++                            boxes.push(box_read(
++                                &need(curve.r#box(v)?, "inline curve has no box")?,
++                                v,
++                            )?);
++                            curve_values.push(curve.share(v)?);
++                        }
++                    }
 +                    output.push(
 +                        ir::PdfParagraphCompositionInit {
 +                            pdf_formula: Some(
 +                                ir::PdfFormulaInit {
 +                                    r#box: Some(box_value(union(&boxes)?)),
 +                                    pdf_form: image_values,
++                                    pdf_curve: curve_values,
 +                                    pdf_character: vec![],
 +                                    x_offset: Some(0.0),
 +                                    y_offset: Some(0.0),
@@ -524,10 +734,18 @@ index ddf7839..09ef5ea 100644
 +        }
 +    }
 +    page.set_pdf_form(v, remaining)?;
++    let mut remaining_curves = Vec::with_capacity(page.pdf_curve_len(v)? - attached_curves.len());
++    for i in 0..page.pdf_curve_len(v)? {
++        if !attached_curves.contains(&i) {
++            remaining_curves.push(page.pdf_curve_at(v, i)?.share(v)?);
++        }
++    }
++    page.set_pdf_curve(v, remaining_curves)?;
 +    debug!(
 +        target: LOG_TARGET,
-+        "source image-glyph anchors: {} glyph images, {} paragraph slots",
++        "source image-glyph anchors: {} glyph images, {} vector rules, {} paragraph slots",
 +        anchors.len(),
++        curve_anchors.len(),
 +        by_composition.values().map(|s| s.len()).sum::<usize>()
 +    );
 +    Ok(())
@@ -536,7 +754,7 @@ index ddf7839..09ef5ea 100644
  fn styles(page: &Page, v: &mut View<'_>) -> Result<(), StageError> {
      for child_index in 0..page.pdf_paragraph_len(v)? {
          let p = page.pdf_paragraph_at(v, child_index)?;
-@@ -1178,6 +1352,9 @@ pub fn process(
+@@ -1178,6 +1399,9 @@ pub fn process(
              offsets(&page, &mut v)?;
          }
          update_all(&page, &mut v)?;

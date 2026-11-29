@@ -8,9 +8,9 @@ glyphs remain at source coordinates while translated text is reflowed.
 - Upstream: [BabelDOC](https://github.com/funstory-ai/BabelDOC), AGPL-3.0
 - Exact upstream commit: `d922e2b0c5a353bde8731921eb442c07ae75849d` (v0.7.1)
 - Local patch: `babeldoc-0.7.1-inline-image-math.patch`
-- Patch SHA-256: `2374f5d9d48154e0e90deb88d61c9d2694813b31a1c4f433f5642f3400fb9d76`
+- Patch SHA-256: `ec5ae582c7ae430e21a87ca29f0ad616b9d9c315f6498e744a5435b7c49d2132`
 - Developer source branch: `investigate/pdftr-inline-image-anchors-20261128`
-- Pinned implementation commit: `6c1e95398c6061bcc808d306107cb18a492d8038`
+- Pinned implementation commit: `a0054e94e5e68b9fe3d01b03a212c7c5ae3454e7`
 
 Both the default `pc-api-python/Dockerfile` **in this patch branch** and the
 explicit `Dockerfile.inline-math` download pinned upstream source, check its
@@ -31,6 +31,14 @@ or offering the modified backend over a network.
 3. Support formula geometry and typesetting/relocation when no PDF text glyphs
    are present.
 4. Leave image resources, xrefs, and unclaimed figure objects intact.
+5. Associate thin vector overbars with image-glyph formula runs before paragraph reflow.
+   Source square-root vincula are `PdfCurve` objects, not `PdfForm` images; the
+   previous image-only patch left these lines at their old coordinates and caused
+   them to disappear under reflow whiteouts. The corrected patch moves both
+   representations in a single mathematical formula unit.
+6. Conservatively reject unrelated long rules, distant vectors, and thick boxes
+   when assigning vector paths to inline image groups.
+
 
 The original PDFTR project pins `babeldoc==0.7.1`. Do not upgrade to another
 BabelDOC version by silently reusing this patch.
@@ -118,3 +126,28 @@ layout and should be assessed separately from the mono PDF.
 
 This test establishes the native translation call path and math placement
 but not real Gemini fidelity or a safe production deployment.
+
+## Radical-overbar PDF regression
+
+The same public paper's second page has an 18.42 pt x 0.42 pt overbar
+above the image glyphs in `omega * sqrt(L C_0)`. The original implementation
+produced 32 rather than 33 drawing paths: that overbar was lost.
+
+Run this optional PyMuPDF-based regression against the original page-2 PDF
+and a newly translated page-2 PDF:
+
+```bash
+python pc-api-python/tests/verify_babeldoc_radical_overbar_pdf.py \
+  source-page-2.pdf translated-page-2.ja.mono.pdf
+```
+
+The test locates the source radical glyph, determines its actual reflow scaling,
+predicts the overbar position and checks the relocated vector path. It fails
+against the original translated output and passes on the corrected engine.
+This is a rendering/regression gate only; the Japanese text in the offline
+reflow fixture is synthetic and does not certify model translation quality.
+
+Offline verification 2026-11-29: Rust helper tests 7/7; Rust cargo check PASS;
+native Rust extension rebuilt PASS; old PDF regression RED; corrected page 2
+PDF regression GREEN; 33/33 vector paths preserved; 684/684 image placements
+preserved (663/663 small glyphs; 137 moved), Japanese character count 265.

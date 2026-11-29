@@ -13,7 +13,7 @@ RUN git clone --depth 1 --branch v0.7.1 \
     && test "$(git -C babeldoc rev-parse HEAD)" = "$BABELDOC_BASE_COMMIT"
 COPY babeldoc-patches/babeldoc-0.7.1-inline-image-math.patch /tmp/inline-image-math.patch
 RUN printf '%s  %s\n' \
-    2374f5d9d48154e0e90deb88d61c9d2694813b31a1c4f433f5642f3400fb9d76 \
+    ec5ae582c7ae430e21a87ca29f0ad616b9d9c315f6498e744a5435b7c49d2132 \
     /tmp/inline-image-math.patch | sha256sum -c - \
     && cd /build/babeldoc \
     && git apply --check /tmp/inline-image-math.patch \
