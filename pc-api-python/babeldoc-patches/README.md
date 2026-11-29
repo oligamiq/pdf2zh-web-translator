@@ -8,7 +8,7 @@ glyphs remain at source coordinates while translated text is reflowed.
 - Upstream: [BabelDOC](https://github.com/funstory-ai/BabelDOC), AGPL-3.0
 - Exact upstream commit: `d922e2b0c5a353bde8731921eb442c07ae75849d` (v0.7.1)
 - Local patch: `babeldoc-0.7.1-inline-image-math.patch`
-- Patch SHA-256: `54121a99b65f6cac771dc7e187f80ff70dc865cfe76ff7754517161ba881c7d3`
+- Patch SHA-256: `966e14db53001c6e45eb21a3b3d342f444778ef2d981ca6955ce4a693db868f9`
 - Developer source branch: `investigate/pdftr-inline-image-anchors-20261128`
 - Pinned implementation commit: `7992cac02ea5ec68b22ead7d82c2ac102c73bfd2`
 
@@ -196,3 +196,34 @@ not retrospectively fixed.
 Development source commit: `7992cac02ea5ec68b22ead7d82c2ac102c73bfd2`.
 The original production checkout and running Compose service are unchanged
 until a separately authorized, rollback-protected cutover.
+
+
+## 2026-11-30: Actual vector radical regression and script QA
+
+In a real SiliconFlowFree Japanese translation of the reference paper page 2,
+the source radical image (xref279) moved but its thin vector overbar vanished
+(32 output drawings versus 33 source). The old numerical/image-only QA did
+not detect this. A config A/B test proved the usual non-formula-line cleanup
+was deleting that vector rule before the source-image formula anchoring stage.
+Disabling cleanup globally fixed the bar but is NOT the release solution.
+
+The pinned source fix `b5881f8a0ccbb7c80f2da0d8cbcf30aba08d0ea6`
+preserves the original processing stage order (reordering prematurely caused
+the `min() iterable argument is empty` exception) and uses the *same* strict
+formula glyph/curve matcher to shield ONLY related vector rules from normal
+line cleanup. The line cleanup continues for other objects. The independent
+`verify_babeldoc_radical_overbar_pdf.py` checks the *actual* xref279 moved
+image and its vector bar geometry with tolerance; it is now mandatory at the
+end of `tests/fixtures/run_native_mock.sh`. The OLD candidate failed,
+the new source with normal line cleanup ON passed (33/33 drawings).
+
+The real free provider also sometimes emitted `2次谐波生成` despite the
+Japanese prompt. The SiliconFlowFree vendor source patch now checks each
+new response for newly introduced Simplified-only glyphs, safely retrying
+at most twice with explicit Japanese scientific terminology and preserved
+placeholder constraints; after exhaustion it refuses the contaminated
+response rather than caching it. Chinese quotations present in the input
+are not silently changed. The added versioned cache key avoids reusing
+previously accepted mixed-language outputs. Whole-paper end-to-end with the
+new candidate still requires fresh verification and is NOT the same as
+production deployment.

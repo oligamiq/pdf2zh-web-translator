@@ -518,7 +518,7 @@ index e593ea9..d63b896 100644
  pub mod paragraph_finder;
  pub mod paragraph_finder_inputs;
 diff --git a/rust/p2_stages/src/stages/styles_and_formulas.rs b/rust/p2_stages/src/stages/styles_and_formulas.rs
-index ddf7839..f636bf5 100644
+index ddf7839..250acb0 100644
 --- a/rust/p2_stages/src/stages/styles_and_formulas.rs
 +++ b/rust/p2_stages/src/stages/styles_and_formulas.rs
 @@ -1,4 +1,8 @@
@@ -530,7 +530,7 @@ index ddf7839..f636bf5 100644
  use super::styles_and_formulas_config::StylesAndFormulasConfig;
  use super::tree_metrics::*;
  use crate::shared::formula_helper as fh;
-@@ -1000,6 +1004,223 @@ fn style_group(
+@@ -1000,6 +1004,239 @@ fn style_group(
      }
      .into_value())
  }
@@ -549,7 +549,10 @@ index ddf7839..f636bf5 100644
 +///
 +/// This runs AFTER ordinary formula classification and BEFORE character/style
 +/// runs are flattened, when original per-character source coordinates remain.
-+fn anchor_inline_image_forms(page: &Page, v: &mut View<'_>) -> Result<(), StageError> {
++fn source_inline_image_anchors(
++    page: &Page,
++    v: &mut View<'_>,
++) -> Result<(Vec<AnchorImage>, Vec<super::inline_form_anchors::Anchor>), StageError> {
 +    let mut lines = Vec::<AnchorLine>::new();
 +    for pi in 0..page.pdf_paragraph_len(v)? {
 +        let p = page.pdf_paragraph_at(v, pi)?;
@@ -597,7 +600,7 @@ index ddf7839..f636bf5 100644
 +        }
 +    }
 +    if lines.is_empty() {
-+        return Ok(());
++        return Ok((vec![], vec![]));
 +    }
 +    let mut images = Vec::<AnchorImage>::new();
 +    for i in 0..page.pdf_form_len(v)? {
@@ -611,10 +614,15 @@ index ddf7839..f636bf5 100644
 +        });
 +    }
 +    let anchors = match_anchors(&lines, &images);
-+    if anchors.is_empty() {
-+        return Ok(());
-+    }
++    Ok((images, anchors))
++}
 +
++fn source_inline_curve_anchors(
++    page: &Page,
++    v: &mut View<'_>,
++    images: &[AnchorImage],
++    anchors: &[super::inline_form_anchors::Anchor],
++) -> Result<Vec<super::inline_form_anchors::CurveAnchor>, StageError> {
 +    // The radical's overbar is a vector PdfCurve, not an image PdfForm.
 +    // It was previously left in page graphics while its glyphs were reflowed.
 +    let mut curves = Vec::<AnchorCurve>::new();
@@ -626,7 +634,15 @@ index ddf7839..f636bf5 100644
 +            rect: anchor_rect(&box_read(&b, v)?),
 +        });
 +    }
-+    let curve_anchors = match_curve_anchors(&anchors, &images, &curves);
++    Ok(match_curve_anchors(anchors, images, &curves))
++}
++
++fn anchor_inline_image_forms(page: &Page, v: &mut View<'_>) -> Result<(), StageError> {
++    let (images, anchors) = source_inline_image_anchors(page, v)?;
++    if anchors.is_empty() {
++        return Ok(());
++    }
++    let curve_anchors = source_inline_curve_anchors(page, v, &images, &anchors)?;
 +    let mut by_curve_composition = BTreeMap::<(usize, usize), BTreeMap<usize, Vec<usize>>>::new();
 +    let mut attached_curves = BTreeSet::new();
 +    for a in &curve_anchors {
@@ -754,7 +770,36 @@ index ddf7839..f636bf5 100644
  fn styles(page: &Page, v: &mut View<'_>) -> Result<(), StageError> {
      for child_index in 0..page.pdf_paragraph_len(v)? {
          let p = page.pdf_paragraph_at(v, child_index)?;
-@@ -1178,6 +1399,9 @@ pub fn process(
+@@ -1091,6 +1328,19 @@ fn remove_lines(
+     v: &mut View<'_>,
+     config: &StylesAndFormulasConfig,
+ ) -> Result<(), StageError> {
++    // Detect vector overbars by the SAME glyph-group matcher used later in
++    // anchor_inline_image_forms. A true radical bar must survive unrelated-line
++    // cleanup, but ordinary figures, table borders and underlines do not get
++    // a broad geometric exemption.
++    let protected_curve_indices = if config.ocr_workaround {
++        BTreeSet::new()
++    } else {
++        let (images, anchors) = source_inline_image_anchors(page, v)?;
++        source_inline_curve_anchors(page, v, &images, &anchors)?
++            .into_iter()
++            .map(|anchor| anchor.curve_index)
++            .collect::<BTreeSet<_>>()
++    };
+     let layout = layouts(page, v)?;
+     let (index, map) = LayoutIndex::build(&layout)?;
+     let protection = config.figure_table_protection_threshold.unwrap_or(0.9);
+@@ -1138,7 +1388,7 @@ fn remove_lines(
+                 }
+             }
+         }
+-        if protected || !overlaps {
++        if protected_curve_indices.contains(&child_index) || protected || !overlaps {
+             out.push(curve.share(v)?);
+         } else {
+             removed += 1;
+@@ -1178,6 +1428,9 @@ pub fn process(
              offsets(&page, &mut v)?;
          }
          update_all(&page, &mut v)?;
