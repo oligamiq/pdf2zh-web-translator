@@ -660,7 +660,7 @@ index e593ea9..d63b896 100644
  pub mod paragraph_finder;
  pub mod paragraph_finder_inputs;
 diff --git a/rust/p2_stages/src/stages/styles_and_formulas.rs b/rust/p2_stages/src/stages/styles_and_formulas.rs
-index ddf7839..dcd9833 100644
+index ddf7839..879b9c5 100644
 --- a/rust/p2_stages/src/stages/styles_and_formulas.rs
 +++ b/rust/p2_stages/src/stages/styles_and_formulas.rs
 @@ -1,4 +1,8 @@
@@ -672,7 +672,7 @@ index ddf7839..dcd9833 100644
  use super::styles_and_formulas_config::StylesAndFormulasConfig;
  use super::tree_metrics::*;
  use crate::shared::formula_helper as fh;
-@@ -1000,6 +1004,243 @@ fn style_group(
+@@ -1000,6 +1004,252 @@ fn style_group(
      }
      .into_value())
  }
@@ -691,6 +691,25 @@ index ddf7839..dcd9833 100644
 +///
 +/// This runs AFTER ordinary formula classification and BEFORE character/style
 +/// runs are flattened, when original per-character source coordinates remain.
++/// Snapshot page-owned image glyphs *before* assign_elements moves some of
++/// them into nested PdfFormula children. The vector-line cleaner runs after
++/// that movement, so using only its remaining page forms misses standalone
++/// overbars belonging to formulas (reference paper page 3).
++fn source_page_form_images(page: &Page, v: &mut View<'_>) -> Result<Vec<AnchorImage>, StageError> {
++    let mut images = Vec::<AnchorImage>::new();
++    for i in 0..page.pdf_form_len(v)? {
++        let form = page.pdf_form_at(v, i)?;
++        let b = form.r#box(v)?.map(|b| box_read(&b, v)).transpose()?;
++        let Some(b) = b else { continue };
++        images.push(AnchorImage {
++            form_index: i,
++            rect: anchor_rect(&b),
++            is_image: form.form_type(v)?.as_deref() == Some("image"),
++        });
++    }
++    Ok(images)
++}
++
 +fn source_inline_image_anchors(
 +    page: &Page,
 +    v: &mut View<'_>,
@@ -744,17 +763,7 @@ index ddf7839..dcd9833 100644
 +    if lines.is_empty() {
 +        return Ok((vec![], vec![]));
 +    }
-+    let mut images = Vec::<AnchorImage>::new();
-+    for i in 0..page.pdf_form_len(v)? {
-+        let form = page.pdf_form_at(v, i)?;
-+        let b = form.r#box(v)?.map(|b| box_read(&b, v)).transpose()?;
-+        let Some(b) = b else { continue };
-+        images.push(AnchorImage {
-+            form_index: i,
-+            rect: anchor_rect(&b),
-+            is_image: form.form_type(v)?.as_deref() == Some("image"),
-+        });
-+    }
++    let images = source_page_form_images(page, v)?;
 +    let anchors = match_anchors(&lines, &images);
 +    Ok((images, anchors))
 +}
@@ -916,9 +925,11 @@ index ddf7839..dcd9833 100644
  fn styles(page: &Page, v: &mut View<'_>) -> Result<(), StageError> {
      for child_index in 0..page.pdf_paragraph_len(v)? {
          let p = page.pdf_paragraph_at(v, child_index)?;
-@@ -1091,6 +1332,21 @@ fn remove_lines(
+@@ -1090,7 +1340,29 @@ fn remove_lines(
+     page: &Page,
      v: &mut View<'_>,
      config: &StylesAndFormulasConfig,
++    source_glyph_images: &[AnchorImage],
  ) -> Result<(), StageError> {
 +    // Detect vector overbars by the SAME glyph-group matcher used later in
 +    // anchor_inline_image_forms. A true radical bar must survive unrelated-line
@@ -932,13 +943,19 @@ index ddf7839..dcd9833 100644
 +        match_curve_anchors(&anchors, &images, &curves)
 +            .into_iter()
 +            .map(|anchor| anchor.curve_index)
-+            .chain(match_standalone_curve_indices(&images, &curves))
++            .chain(match_standalone_curve_indices(source_glyph_images, &curves))
 +            .collect::<BTreeSet<_>>()
 +    };
++    debug!(
++        target: LOG_TARGET,
++        "source vector-rule protection: {} original glyph forms, {} matching bars",
++        source_glyph_images.len(),
++        protected_curve_indices.len()
++    );
      let layout = layouts(page, v)?;
      let (index, map) = LayoutIndex::build(&layout)?;
      let protection = config.figure_table_protection_threshold.unwrap_or(0.9);
-@@ -1138,7 +1394,7 @@ fn remove_lines(
+@@ -1138,7 +1410,7 @@ fn remove_lines(
                  }
              }
          }
@@ -947,7 +964,25 @@ index ddf7839..dcd9833 100644
              out.push(curve.share(v)?);
          } else {
              removed += 1;
-@@ -1178,6 +1434,9 @@ pub fn process(
+@@ -1168,16 +1440,26 @@ pub fn process(
+         }
+         translatable(&page, &mut v)?;
+         update_all(&page, &mut v)?;
++        // Snapshots must precede formula assignment, which consumes source
++        // image PdfForms, but remove_lines only sees page-owned survivors.
++        let source_glyph_images = if config.remove_non_formula_lines && !config.ocr_workaround {
++            source_page_form_images(&page, &mut v)?
++        } else {
++            Vec::new()
++        };
+         if !config.ocr_workaround {
+             assign_elements(&page, &mut v)?;
+         }
+         if config.remove_non_formula_lines {
+-            remove_lines(&page, &mut v, config)?;
++            remove_lines(&page, &mut v, config, &source_glyph_images)?;
+         }
+         if !config.skip_formula_offset_calculation {
              offsets(&page, &mut v)?;
          }
          update_all(&page, &mut v)?;

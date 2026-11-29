@@ -8,7 +8,7 @@ glyphs remain at source coordinates while translated text is reflowed.
 - Upstream: [BabelDOC](https://github.com/funstory-ai/BabelDOC), AGPL-3.0
 - Exact upstream commit: `d922e2b0c5a353bde8731921eb442c07ae75849d` (v0.7.1)
 - Local patch: `babeldoc-0.7.1-inline-image-math.patch`
-- Patch SHA-256: `407c4e78fde51f665c4bda38a0c3839967858907a8996a9c297b0b3c68ff5aae`
+- Patch SHA-256: `a4947e4c0d9cdbad28191f70d31e1fea10f1548d02060294ed8245d17758bd91`
 - Developer source branch: `investigate/pdftr-inline-image-anchors-20261128`
 - Pinned implementation commit: `7992cac02ea5ec68b22ead7d82c2ac102c73bfd2`
 
@@ -245,3 +245,18 @@ GREEN 9/9 pure matcher tests, source commit
 `verify_fullpaper_acceptance.py` isolated QA additionally checks this
 standalone page3 bar while leaving ordinary non-formula line cleanup ON.
 No live production deployment occurred.
+
+
+### 2026-11-30: Source-glyph ownership timing for standalone bars
+
+The standalone page3 bar fixture initially still failed (input 4 vector drawings,
+output 3), despite the geometry-only guard tests passing. The reason is that
+`assign_elements` may move source image PdfForms to nested formula ownership
+*before* `remove_lines` inspects page forms, so it loses the original evidence
+of the bar's supporting glyphs. The source implementation now snapshots the
+page-owned image glyph bounding boxes immediately BEFORE formula assignment,
+then passes that immutable snapshot to the standalone curve matcher used by
+line cleanup. No formula stage is globally reordered and ordinary deletion
+remains enabled. The glyph geometry snapshot fix is source commit
+`6966a97eb70818a1e9e360f0a730925c5cee3142`.
+Actual one-page page3 host reflow evidence is required before release.
