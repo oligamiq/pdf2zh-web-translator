@@ -8,9 +8,9 @@ glyphs remain at source coordinates while translated text is reflowed.
 - Upstream: [BabelDOC](https://github.com/funstory-ai/BabelDOC), AGPL-3.0
 - Exact upstream commit: `d922e2b0c5a353bde8731921eb442c07ae75849d` (v0.7.1)
 - Local patch: `babeldoc-0.7.1-inline-image-math.patch`
-- Patch SHA-256: `ec5ae582c7ae430e21a87ca29f0ad616b9d9c315f6498e744a5435b7c49d2132`
+- Patch SHA-256: `54121a99b65f6cac771dc7e187f80ff70dc865cfe76ff7754517161ba881c7d3`
 - Developer source branch: `investigate/pdftr-inline-image-anchors-20261128`
-- Pinned implementation commit: `a0054e94e5e68b9fe3d01b03a212c7c5ae3454e7`
+- Pinned implementation commit: `7992cac02ea5ec68b22ead7d82c2ac102c73bfd2`
 
 Both the default `pc-api-python/Dockerfile` **in this patch branch** and the
 explicit `Dockerfile.inline-math` download pinned upstream source, check its
@@ -151,3 +151,48 @@ Offline verification 2026-11-29: Rust helper tests 7/7; Rust cargo check PASS;
 native Rust extension rebuilt PASS; old PDF regression RED; corrected page 2
 PDF regression GREEN; 33/33 vector paths preserved; 684/684 image placements
 preserved (663/663 small glyphs; 137 moved), Japanese character count 265.
+
+
+## Japanese target-language and glossary quality protection (2026-11-29)
+
+**Verified failure**: the identical 11-page source PDF yielded a correct Japanese
+glossary on November 28, but on November 29 an automatic retry on the native
+`SiliconFlowFree` fallback generated Simplified Chinese technical terms
+(`signal propagation constant -> 信号传播常数`,
+`capacitance -> 电容`) and mixed them into the Japanese output.
+
+The fix has three independent safeguards:
+
+1. In the pinned BabelDOC Rust term extractor, use an explicit Japanese
+   target language rather than the opaque `ja` code, replace the formerly
+   language-independent Simplified Chinese glossary example with an idiomatic
+   Japanese example, and avoid language-biased examples for other locales.
+2. The pinned pdf2zh-next `2.10.2` SiliconFlowFree translator's Python source
+   has a SHA-256-guarded, reproducible patch in
+   `vendor_patches/patch_siliconflowfree.py` that maps `ja` to explicit
+   `Japanese (日本語 ... NOT Simplified Chinese)`. That changes the upstream
+   translator cache key, isolating existing potentially polluted translations.
+   Only the native SiliconFlowFree translator receives this override.
+3. `translation_language_quality.validate_translation_language` runs AFTER
+   the translator subprocess has exited but BEFORE the PC agent reports job
+   success. It checks both the Japanese monolingual PDF's extracted text and
+   the auto-generated glossary target column for simplified-Chinese-only
+   glyphs and high-confidence Chinese technical phrases not present in the
+   source. On mismatch, the provider attempt fails with a Japanese explanation
+   and the normal fallback may continue. No machine guess or global text
+   replacement is performed; no malformed Japanese PDF is reported as success.
+   The legacy manual-run path also checks output.
+
+The tests contain a RED/GREEN agent control-flow regression, deterministic
+language samples, and the actual prior Chinese and earlier Japanese PDF
+outputs on the offline host. Only page images/term content from local
+fixture files are used; third-party model API calls are not needed.
+This quality gate is deliberately conservative, not a universal Japanese
+grammar checker. A translation can still have ordinary mistranslations even
+when it passes the glyph screen. A new valid translation must be generated
+by a provider for previously failed/mixed-language jobs; the old outputs are
+not retrospectively fixed.
+
+Development source commit: `7992cac02ea5ec68b22ead7d82c2ac102c73bfd2`.
+The original production checkout and running Compose service are unchanged
+until a separately authorized, rollback-protected cutover.

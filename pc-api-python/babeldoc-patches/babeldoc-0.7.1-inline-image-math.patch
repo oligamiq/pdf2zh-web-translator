@@ -843,6 +843,106 @@ index a5e51c8..a3c75e4 100644
              let mut nf = PdfFormula {
                  r#box: Some(std::boxed::Box::new(Box {
                      x: Some(minx),
+diff --git a/rust/p2_stages/src/translation/automatic_term_extractor.rs b/rust/p2_stages/src/translation/automatic_term_extractor.rs
+index 2e15cee..9c345ed 100644
+--- a/rust/p2_stages/src/translation/automatic_term_extractor.rs
++++ b/rust/p2_stages/src/translation/automatic_term_extractor.rs
+@@ -1,3 +1,6 @@
++#[path = "automatic_term_locale.rs"]
++mod automatic_term_locale;
++
+ use crate::translation::{
+     glossary::Glossary,
+     python_semantics::{
+@@ -213,13 +216,12 @@ fn make_batch(
+ ) -> TermBatch {
+     let text = paragraphs.join("\n\n");
+     let reference = reference_glossary_section(user_glossaries, &text);
++    let target_language = automatic_term_locale::target_language(lang_out);
++    let example_output = automatic_term_locale::glossary_example(lang_out);
+     let values = std::collections::HashMap::from([
+-        ("target_language", lang_out),
++        ("target_language", target_language.as_ref()),
+         ("reference_glossary_section", reference.as_str()),
+-        (
+-            "example_output",
+-            "[\n  {\"src\": \"LLM\", \"tgt\": \"大语言模型\"},\n  {\"src\": \"GPT\", \"tgt\": \"GPT\"}\n]",
+-        ),
++        ("example_output", example_output),
+         ("text_to_process", text.as_str()),
+     ]);
+     let prompt = format_named_template(LLM_PROMPT_TEMPLATE, &values)
+diff --git a/rust/p2_stages/src/translation/automatic_term_locale.rs b/rust/p2_stages/src/translation/automatic_term_locale.rs
+new file mode 100644
+index 0000000..e355899
+--- /dev/null
++++ b/rust/p2_stages/src/translation/automatic_term_locale.rs
+@@ -0,0 +1,65 @@
++//! Language-safe instructions for the automatic glossary extractor.
++//! The former template injected Simplified Chinese examples into ALL languages.
++
++use std::borrow::Cow;
++
++pub(crate) fn target_language(lang: &str) -> Cow<'_, str> {
++    if lang.eq_ignore_ascii_case("ja") || lang.eq_ignore_ascii_case("japanese") {
++        Cow::Borrowed(
++            "Japanese (日本語; Japanese technical terminology and modern Japanese kanji; \
++             NOT Simplified Chinese)",
++        )
++    } else {
++        Cow::Borrowed(lang)
++    }
++}
++
++pub(crate) fn glossary_example(lang: &str) -> &'static str {
++    if lang.eq_ignore_ascii_case("ja") || lang.eq_ignore_ascii_case("japanese") {
++        r#"[
++  {"src": "LLM", "tgt": "大規模言語モデル"},
++  {"src": "GPT", "tgt": "GPT"}
++]"#
++    } else if lang.eq_ignore_ascii_case("zh")
++        || lang.eq_ignore_ascii_case("zh-cn")
++        || lang.eq_ignore_ascii_case("zh-hans")
++    {
++        r#"[
++  {"src": "LLM", "tgt": "大语言模型"},
++  {"src": "GPT", "tgt": "GPT"}
++]"#
++    } else {
++        r#"[
++  {"src": "LLM", "tgt": "LLM"},
++  {"src": "GPT", "tgt": "GPT"}
++]"#
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn japanese_term_extraction_uses_japanese_not_language_code() {
++        let target = target_language("ja");
++        assert!(target.contains("Japanese"));
++        assert!(target.contains("日本語"));
++        assert!(target.contains("Simplified Chinese"));
++        assert!(!target.contains("translate into ja"));
++    }
++
++    #[test]
++    fn japanese_example_must_not_teach_simplified_chinese() {
++        let example = glossary_example("ja");
++        assert!(example.contains("大規模言語モデル"));
++        assert!(!example.contains("大语言模型"));
++        assert!(!example.contains("传播"));
++    }
++
++    #[test]
++    fn non_japanese_examples_are_not_chinese_by_default() {
++        assert!(!glossary_example("de").contains("大语言模型"));
++        assert!(glossary_example("zh-cn").contains("大语言模型"));
++    }
++}
 diff --git a/rust/p2_stages/tests/pdftr_image_formula_bounds.rs b/rust/p2_stages/tests/pdftr_image_formula_bounds.rs
 new file mode 100644
 index 0000000..5493461

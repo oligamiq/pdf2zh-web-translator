@@ -31,6 +31,14 @@ import main
 import router
 
 
+def engine_kwargs(settings):
+    """Accept the real pinned SettingsModel and the lightweight isolated test stub."""
+    if hasattr(settings, "kwargs"):
+        return settings.kwargs["translate_engine_settings"]
+    value = settings.translate_engine_settings
+    return value.model_dump() if hasattr(value, "model_dump") else vars(value)
+
+
 class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_delete_during_upload_blocks_ack_until_writer_exits(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -301,12 +309,12 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json={"ok": True}, request=httpx.Request("POST", url))
 
         async def translation_stream(settings, input_path):
-            engine = settings.kwargs["translate_engine_settings"]["translate_engine_type"]
+            engine = engine_kwargs(settings)["translate_engine_type"]
             engine_calls.append(engine)
             if engine == "OpenAICompatible":
                 from hashlib import sha256
                 expected="route-"+sha256("synthetic_quota_job".encode()).hexdigest()[:14]
-                self.assertEqual(settings.kwargs["translate_engine_settings"]["openai_compatible_model"],expected)
+                self.assertEqual(engine_kwargs(settings)["openai_compatible_model"],expected)
                 router.ROUTER_STATES["synthetic_quota_job"]["quota_defer_seconds"] = 900
                 with sqlite3.connect(cache_db) as database:
                     database.execute("INSERT INTO _translationcache (translate_engine, translate_engine_params, original_text, translation) VALUES (?,?,?,?)", (
@@ -414,7 +422,9 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
                                   ("SYNTHETIC PRIVATE RESTORABLE STRING",)).fetchone()[0]
                 self.assertEqual(n,1,"recovered attempt must restore archived translation before engine starts")
                 yield {"type":"finish","overall_progress":100,"phase":"completed"}
-            with patch.object(main,"ENGINE_CACHE_DB",db),patch.object(main,"JOB_CACHE_ARCHIVE_DIR",store),                 patch.object(main,"OUTPUT_DIR",str(root)),patch.object(main,"LOG_DIR",str(root)),                 patch.object(main,"WAKE_EVENT",asyncio.Event()),                 patch.object(main,"do_translate_async_stream",translation_stream),                 patch.object(main.httpx,"AsyncClient",MockClient),                 patch.dict(os.environ,{"WORKER_API_BASE_URL":"https://worker.example",
+            # This test verifies encrypted cache lifecycle, not PDF output;
+            # it deliberately supplies no PDF in its synthetic finish event.
+            with patch.object(main,"validate_translation_language"), patch.object(main,"ENGINE_CACHE_DB",db),patch.object(main,"JOB_CACHE_ARCHIVE_DIR",store),                 patch.object(main,"OUTPUT_DIR",str(root)),patch.object(main,"LOG_DIR",str(root)),                 patch.object(main,"WAKE_EVENT",asyncio.Event()),                 patch.object(main,"do_translate_async_stream",translation_stream),                 patch.object(main.httpx,"AsyncClient",MockClient),                 patch.dict(os.environ,{"WORKER_API_BASE_URL":"https://worker.example",
                                        "AGENT_TOKEN":"synthetic-agent-token",
                                        "PDFTR_TRANSLATION_CACHE_KEY_HEX":key}):
                 task=asyncio.create_task(main.agent_loop())
@@ -623,7 +633,7 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
                     terminal_event.set()
                 return httpx.Response(200,json={"ok":True},request=httpx.Request("POST",url))
         async def translation_stream(settings,input_path):
-            engine_calls.append(settings.kwargs["translate_engine_settings"]["translate_engine_type"])
+            engine_calls.append(engine_kwargs(settings)["translate_engine_type"])
             state=router.ROUTER_STATES["synthetic_partial_job"]
             state["stats"]["g1"]={
                 "provider_snapshot_id":"g1","total_requests":25,
@@ -686,7 +696,7 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
                     terminal_event.set()
                 return httpx.Response(200,json={"ok":True},request=httpx.Request("POST",url))
         async def translation_stream(settings,input_path):
-            engine_calls.append(settings.kwargs["translate_engine_settings"]["translate_engine_type"])
+            engine_calls.append(engine_kwargs(settings)["translate_engine_type"])
             yield {"type":"progress_update","overall_progress":80,"phase":"processing"}
             yield {"type":"finish","overall_progress":100,"phase":"completed"}
             raise RuntimeError("native child crashed before shutdown")

@@ -25,6 +25,7 @@ import aiofiles
 from pdf2zh_next.high_level import SettingsModel
 from native_translation_lifecycle import managed_translation_stream as do_translate_async_stream, native_writer_active, quota_interruptible_stream
 from translated_pdf_input import AlreadyTranslatedPDFError, reject_previously_translated_pdf
+from translation_language_quality import validate_translation_language
 import math
 from router import handle_router_request, ROUTER_STATES
 from quota_defer import quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
@@ -385,6 +386,8 @@ async def run_job(job_id: str, llm_settings: dict = None):
                     break
                 with open(log_path, 'a') as f:
                     f.write(f"event: {event}\n")
+        if job_id not in CANCEL_REQUESTED:
+            validate_translation_language(input_path, output_dir, lang_out)
     except Exception as e:
         logger.exception(f"Job {job_id} failed")
         with open(log_path, 'a') as f:
@@ -834,6 +837,12 @@ async def agent_loop():
                                     )
                                 if router_used_val and state.get("consecutive_router_failures", 0) >= 3:
                                     raise RuntimeError("Router exhausted providers repeatedly during translation")
+
+                                # A finished PDF is not necessarily a valid Japanese
+                                # translation. Inspect BOTH the rendered PDF and the
+                                # automatic glossary before reporting success, so a
+                                # Chinese-contaminated provider may be retried.
+                                validate_translation_language(input_path, output_dir, lang_out)
 
                                 job_success = True
                                 await report_attempt(
