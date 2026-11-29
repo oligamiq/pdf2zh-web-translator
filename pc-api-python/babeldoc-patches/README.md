@@ -8,7 +8,7 @@ glyphs remain at source coordinates while translated text is reflowed.
 - Upstream: [BabelDOC](https://github.com/funstory-ai/BabelDOC), AGPL-3.0
 - Exact upstream commit: `d922e2b0c5a353bde8731921eb442c07ae75849d` (v0.7.1)
 - Local patch: `babeldoc-0.7.1-inline-image-math.patch`
-- Patch SHA-256: `a4947e4c0d9cdbad28191f70d31e1fea10f1548d02060294ed8245d17758bd91`
+- Patch SHA-256: `d86d98ce868f128231d96c7d2ea334444ed4f04c13b2bb2f2747e969499d125e`
 - Developer source branch: `investigate/pdftr-inline-image-anchors-20261128`
 - Pinned implementation commit: `7992cac02ea5ec68b22ead7d82c2ac102c73bfd2`
 
@@ -260,3 +260,19 @@ line cleanup. No formula stage is globally reordered and ordinary deletion
 remains enabled. The glyph geometry snapshot fix is source commit
 `6966a97eb70818a1e9e360f0a730925c5cee3142`.
 Actual one-page page3 host reflow evidence is required before release.
+
+
+### 2026-11-30: Correct PDF bottom-up bar-vs-glyph geometry
+
+The image glyph forms were indeed snapshotted (133 originals) but the
+standalone page3 bar was still deleted in a native test. The first proximity
+matcher had been derived from PyMuPDF's top-down page-space Y coordinates,
+whereas BabelDOC's intermediate-layout Y coordinate is bottom-up. A
+source-derived bottom-up real-geometry unit regression (raster-space page
+height 792pt) was added; it failed before correction and passes after
+allowing conservative 6pt vertical proximity on both sides of small image
+glyph bounds. The overlap-coverage >=70%, >=2 small glyphs, rule width <=90pt
+and exclusion tests stay in place. This is source commit
+`280248c68ba0215958885f4fc89857c244f85660`.
+Full native page3 reflow with normal cleanup ON must pass before release;
+passing pure geometry tests is insufficient evidence.

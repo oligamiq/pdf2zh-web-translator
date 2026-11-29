@@ -69,10 +69,10 @@ index 6050e92..b2d264c 100644
      let mut ys = Vec::with_capacity(formula.pdf_character.len());
 diff --git a/rust/p2_stages/src/stages/inline_form_anchors.rs b/rust/p2_stages/src/stages/inline_form_anchors.rs
 new file mode 100644
-index 0000000..f720600
+index 0000000..7d7ee77
 --- /dev/null
 +++ b/rust/p2_stages/src/stages/inline_form_anchors.rs
-@@ -0,0 +1,574 @@
+@@ -0,0 +1,608 @@
 +//! Conservative source-layout matching for image glyphs within native-text lines.
 +//! No document mutation happens in this module.
 +
@@ -347,7 +347,7 @@ index 0000000..f720600
 +                || g.x2 - g.x > MAX_GLYPH_WIDTH
 +                || g.y2 - g.y > MAX_GLYPH_HEIGHT
 +                || bar.mid_y() < g.y - 6.0
-+                || bar.mid_y() > g.y2 + 1.0
++                || bar.mid_y() > g.y2 + 6.0
 +            {
 +                continue;
 +            }
@@ -581,6 +581,40 @@ index 0000000..f720600
 +            },
 +        ];
 +        assert_eq!(match_standalone_curve_indices(&glyphs, &curves), vec![7]);
++    }
++
++    #[test]
++    fn protects_standalone_overbar_in_actual_bottom_up_pdf_coordinates() {
++        // Original 792pt paper page3: the bar is near the *top* of four
++        // little formula images; the PDF IL stores Y bottom-up, unlike
++        // PyMuPDF's top-down screen-space rectangle readings.
++        let glyphs = vec![
++            Image {
++                form_index: 0,
++                rect: r(50.24, 239.60, 58.75, 249.66),
++                is_image: true,
++            },
++            Image {
++                form_index: 1,
++                rect: r(58.29, 241.34, 60.61, 248.40),
++                is_image: true,
++            },
++            Image {
++                form_index: 2,
++                rect: r(61.50, 241.34, 65.37, 245.79),
++                is_image: true,
++            },
++            Image {
++                form_index: 3,
++                rect: r(65.73, 239.84, 69.60, 244.59),
++                is_image: true,
++            },
++        ];
++        let bars = vec![Curve {
++            curve_index: 42,
++            rect: r(57.90, 249.18, 69.90, 249.60),
++        }];
++        assert_eq!(match_standalone_curve_indices(&glyphs, &bars), vec![42]);
 +    }
 +
 +    #[test]
