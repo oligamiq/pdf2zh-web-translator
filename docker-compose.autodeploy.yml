@@ -1,7 +1,7 @@
 services:
   pc-api:
     build: !reset null
-    image: pdftr-pc-api:inline-math-3eff42f-validated
+    image: pdftr-pc-api:preflight-93cd762-candidate
     labels:
       - "com.centurylinklabs.watchtower.enable=false"
 
