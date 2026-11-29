@@ -46,6 +46,54 @@ class TranslationLanguageQualityTests(unittest.TestCase):
             with self.assertRaisesRegex(TranslationLanguageMismatch, "簡体字中国語"):
                 validate_translation_language(src, output, "ja")
 
+    def test_unihan_single_novel_simplified_character_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = pdf(root / "original.pdf", "optical fiber")
+            out = root / "out"
+            out.mkdir()
+            pdf(out / "input.no_watermark.ja.mono.pdf", "光缆です")
+            with self.assertRaisesRegex(TranslationLanguageMismatch, "簡体字中国語"):
+                validate_translation_language(source, out, "ja")
+
+    def test_shared_kanji_technical_term_rejected_in_pdf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = pdf(root / "original.pdf", "The parameter is 42")
+            out = root / "out"
+            out.mkdir()
+            pdf(out / "input.no_watermark.ja.mono.pdf", "測定参数は42です")
+            with self.assertRaisesRegex(TranslationLanguageMismatch, "簡体字中国語"):
+                validate_translation_language(source, out, "ja")
+
+    def test_glossary_target_dictionary_rejects_shared_han_term(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = pdf(root / "original.pdf", "The reflection coefficient")
+            out = root / "out"
+            out.mkdir()
+            pdf(out / "input.no_watermark.ja.mono.pdf", "反射係数")
+            (out / "input.no_watermark.ja.glossary.csv").write_text(
+                "source,target,tgt_lng\nreflection coefficient,反射系数,\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(TranslationLanguageMismatch, "簡体字中国語"):
+                validate_translation_language(source, out, "ja")
+
+    def test_chinese_quote_elsewhere_cannot_exempt_bad_glossary_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = pdf(root / "original.pdf", "Original quoted term 参数")
+            out = root / "out"
+            out.mkdir()
+            pdf(out / "input.no_watermark.ja.mono.pdf", "引用した中国語は参数です。")
+            (out / "input.no_watermark.ja.glossary.csv").write_text(
+                "source,target,tgt_lng\nparameter,参数,\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(TranslationLanguageMismatch, "簡体字中国語"):
+                validate_translation_language(source, out, "ja")
+
     def test_valid_japanese_is_allowed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

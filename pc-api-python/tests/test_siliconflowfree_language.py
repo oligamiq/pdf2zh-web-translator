@@ -103,6 +103,89 @@ class SiliconflowJapaneseLanguageTests(unittest.TestCase):
         self.assertEqual(result, "原語「谐波」を引用する")
         self.assertEqual(t.client.count,1)
 
+    def test_unihan_candidate_not_in_old_handwritten_set_is_retried(self):
+        from pdf2zh_next.translator.translator_impl.siliconflowfree import SiliconFlowFreeTranslator
+
+        class Response:
+            status_code = 200
+            def __init__(self, text): self.text=text
+            def json(self): return {"content":self.text}
+            def raise_for_status(self): pass
+
+        class Client:
+            def __init__(self):
+                self.returns=iter(["光缆の信号", "光ファイバーの信号"])
+                self.prompts=[]
+            def post(self,url,*,json,timeout):
+                self.prompts.append(json["text"])
+                return Response(next(self.returns))
+
+        t=object.__new__(SiliconFlowFreeTranslator)
+        t.lang_out=SiliconFlowFreeTranslator.lang_map["ja"]
+        t.enable_json_mode=False
+        t.url="https://example.invalid/free"
+        t.client=Client()
+        self.assertEqual(t.do_translate("optical cable signal"),"光ファイバーの信号")
+        self.assertEqual(len(t.client.prompts),2)
+
+    def test_shared_kanji_chinese_term_uses_dictionary_for_retry_hints(self):
+        from pdf2zh_next.translator.translator_impl.siliconflowfree import SiliconFlowFreeTranslator
+
+        class Response:
+            status_code=200
+            def __init__(self, text): self.text=text
+            def json(self): return {"content":self.text}
+            def raise_for_status(self): pass
+
+        class Client:
+            def __init__(self):
+                self.returns=iter(["この参数は高い", "このパラメータは高い"])
+                self.prompts=[]
+            def post(self,url,*,json,timeout):
+                self.prompts.append(json["text"])
+                return Response(next(self.returns))
+
+        t=object.__new__(SiliconFlowFreeTranslator)
+        t.lang_out=SiliconFlowFreeTranslator.lang_map["ja"]
+        t.enable_json_mode=False
+        t.url="https://example.invalid/free"
+        t.client=Client()
+        self.assertEqual(t.do_translate("this parameter is high"),"このパラメータは高い")
+        self.assertIn("参数",t.client.prompts[1])
+        self.assertIn("パラメータ",t.client.prompts[1])
+        self.assertEqual(len(t.client.prompts),2)
+
+    def test_json_translation_mode_preserved_when_dictionary_forces_retry(self):
+        from pdf2zh_next.translator.translator_impl.siliconflowfree import SiliconFlowFreeTranslator
+
+        class Response:
+            status_code=200
+            def __init__(self, text): self.text=text
+            def json(self): return {"content":self.text}
+            def raise_for_status(self): pass
+
+        class Client:
+            def __init__(self):
+                self.returns=iter([
+                    '{"id":1,"output":"測定参数"}',
+                    '{"id":1,"output":"測定パラメータ"}',
+                ])
+                self.requests=[]
+            def post(self,url,*,json,timeout):
+                self.requests.append(json)
+                return Response(next(self.returns))
+
+        t=object.__new__(SiliconFlowFreeTranslator)
+        t.lang_out=SiliconFlowFreeTranslator.lang_map["ja"]
+        t.enable_json_mode=True
+        t.url="https://example.invalid/free"
+        t.client=Client()
+        text='Translate: [{"id":1,"input":"parameter"}]'
+        output=t.do_llm_translate(text,{"request_json_mode":True})
+        self.assertIn("パラメータ",output)
+        self.assertEqual(len(t.client.requests),2)
+        self.assertTrue(all(r.get("requestJsonMode") is True for r in t.client.requests))
+
     def test_native_translator_keeps_other_language_names_unmodified(self):
         from pdf2zh_next.translator.translator_impl.siliconflowfree import (
             SiliconFlowFreeTranslator,

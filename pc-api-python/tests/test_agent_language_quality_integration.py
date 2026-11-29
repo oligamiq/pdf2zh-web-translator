@@ -72,9 +72,11 @@ class JapaneseLanguageAgentGateTests(unittest.IsolatedAsyncioTestCase):
             async def fake_stream(settings, input_path):
                 self.assertEqual(str(input_path), str(source))
                 result = root / "outputs" / job_id
-                create_pdf(result / "input.no_watermark.ja.mono.pdf", "信号传播常数电容")
+                # Only shared Han characters: the old handwritten-only script
+                # guard accepted both of these Chinese technical phrases.
+                create_pdf(result / "input.no_watermark.ja.mono.pdf", "測定参数です")
                 (result / "input.no_watermark.ja.glossary.csv").write_text(
-                    "source,target,tgt_lng\nsignal propagation constant,信号传播常数,\n",
+                    "source,target,tgt_lng\nreflection coefficient,反射系数,\n",
                     encoding="utf-8",
                 )
                 yield {"type": "finish", "overall_progress": 100, "phase": "completed"}
