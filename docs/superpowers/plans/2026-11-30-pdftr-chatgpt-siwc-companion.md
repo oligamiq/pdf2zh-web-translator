@@ -12,15 +12,15 @@
 - [x] Verify release worktree clean and original checkout dirty paths untouched.
 - [x] Create independent private GitHub repository and local checkout.
 - [x] Check origin and latest release ancestor.
-- [ ] Verify final push after Companion prep.
+- [x] Verify final push after Companion prep.
 
 ## Task 2 — Quota-conscious orchestration (test-first)
 
-- [ ] Add tests for grouping, per-job size/request limits and no calls on denied sharing/model.
-- [ ] Observe RED test result (module absent / expected failure).
-- [ ] Implement small dependency-free module; no credentials or network in tests.
-- [ ] Observe GREEN and verify concurrency remains sequential, no retries, cache scoping, placeholder preservation.
-- [ ] Commit, push and verify remote branch.
+- [x] Add tests for grouping, per-job size/request limits and no calls on denied sharing/model.
+- [x] Observe RED test result (module absent / expected failure).
+- [x] Implement small dependency-free module; no credentials or network in tests.
+- [x] Observe GREEN and verify concurrency remains sequential, no retries, cache scoping, placeholder preservation.
+- [x] Commit, push and verify remote branch.
 
 ## Task 3 — Real SIWC authentication and PDFTR pipeline (not in this preparation slice)
 
