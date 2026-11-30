@@ -18,3 +18,5 @@ npm test
 ```
 
 **2026-11-30 local evidence:** Node unit/HTTP tests 33/33 PASS; Python driver tests 4/4 PASS; genuine pinned PDFTR native SettingsModel validation PASS inside offline Docker; genuine Python OpenAI SDK streaming and non-streaming Chat Completions transport to a local synthetic Companion server PASS. No user credentials, real inference or subscription quota consumed.
+
+**2026-11-30 continued verification:** Real one-page PDFTR/BabelDOC translation through synthetic local Companion completed and published: 51 engine events, 6 distinct calls, 1 cache hit, 7 successful responses, 12,883 input characters; radical overbar geometry PASS, drawings 33/33, CJK compatibility glyphs 0. Negative actual native cap-1 test exposed partial-PDF publication with the old Japanese-only gate, then confirmed the new authenticated refusal-counter gate prevents publication. SDK cancellation/profile swap protected. Node 39 tests + Python 5 tests PASS; no real ChatGPT quota.

@@ -30,10 +30,15 @@
 - [ ] Run model listing and a single explicitly authorized test inference; measure ChatGPT usage.
 - [x] Define user-owned 127.0.0.1-only HTTP translation proxy and local PDF input driver; reject public multiuser token proxy.
 - [x] Integrate local driver with pinned pdf2zh-next `OpenAICompatible` SettingsModel and existing Japanese quality gate, offline Docker settings validation.
-- [ ] Verify an actual end-to-end BabelDOC PDF translation, visual math fidelity and Japanese WPT terminology; current tests are synthetic only.
+- [x] Verify actual pinned BabelDOC end-to-end one-page PDF with synthetic Companion model, source/target radical geometry and Japanese/CJK text acceptance; measured six calls and one cache hit.
+- [x] Add authenticated bridge success/refusal counters and fail-closed PDF publication gate; verify real native one-call quota exhaustion yields no published PDF and normal six-call translation still succeeds.
+- [x] Forward HTTP-client cancellation into SDK and reject stale results after account switching, with deduplicated waiter safety.
+- [ ] Verify actual SIWC model translation, detailed Japanese WPT terminology and full 14-page vector math fidelity; synthetic PDF tests do not prove these.
 - [x] Implement per-process request/input limits, in-memory cache hit telemetry, safe identity switch and no 429/5xx retry loop at the local protocol boundary.
 - [ ] Build user-facing PDFTR site login UI and account reauthorization flows if legally permitted, persistent per-account cache and completed end-to-end comparison.
 
 **Release gate:** all Task 3 checks plus separate deployment authorization; this branch is not production.
 
 **2026-11-30 evidence:** Node `npm --prefix companion test` 33 PASS, Python local driver 4 PASS, isolated Docker native `SettingsModel` PASS; pinned Python OpenAI SDK streaming and standard completion requests into local synthetic Companion PASS. Official SDK license Noncommercial License v1.0; no SDK code bundled. Xubuntu host lacks `secret-tool`, so live OAuth is intentionally unverified. No deployment.
+
+**2026-11-30 continuation evidence:** Node 39 PASS, Python 5 PASS, real one-page PDF native synthetic test PASS (51 events, 7 HTTP success, 6 SDK calls, 1 cache hit; overbar geometry PASS; CJK compatibility codepoints0); native quota cap1 test RED exposed partial-PDF publication then GREEN verified non-publication after counter gate. No real account/sign-in or Cloudflare mutation.

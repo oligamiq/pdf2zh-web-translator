@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-from local_pdf_driver import local_endpoint, load_local_proxy_key, make_settings  # noqa: E402
+from local_pdf_driver import local_endpoint, load_local_proxy_key, make_settings, validate_bridge_result  # noqa: E402
 
 
 class FakeSettings:
@@ -65,6 +65,20 @@ class LocalPDFDriverTests(unittest.TestCase):
             self.assertEqual(tr['term_pool_max_workers'], 1)
             self.assertTrue(tr['ignore_cache'])
             self.assertTrue(tr['no_auto_extract_glossary'])
+
+    def test_bridge_counters_must_show_no_rejections_and_at_least_one_success(self):
+        initial = {"instanceId": "test-1", "modelAlias": "pdftr-siwc",
+                   "successfulResponses": 0, "rejectedResponses": 0, "requestsMade": 0}
+        accepted = dict(initial, successfulResponses=6, requestsMade=6)
+        self.assertEqual(validate_bridge_result(initial, accepted), 6)
+        with self.assertRaisesRegex(RuntimeError, "reject|failed|incomplete"):
+            validate_bridge_result(initial, dict(accepted, rejectedResponses=5))
+        with self.assertRaisesRegex(RuntimeError, "success|incomplete"):
+            validate_bridge_result(initial, dict(initial))
+        with self.assertRaisesRegex(RuntimeError, "restart|instance"):
+            validate_bridge_result(initial, dict(accepted, instanceId="test-2"))
+        with self.assertRaisesRegex(RuntimeError, "invalid|counter"):
+            validate_bridge_result(initial, dict(accepted, rejectedResponses=-1))
 
     def test_workers_are_bounded(self):
         with self.assertRaises(ValueError):

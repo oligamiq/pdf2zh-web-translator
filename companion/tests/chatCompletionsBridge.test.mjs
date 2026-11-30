@@ -185,9 +185,10 @@ test('switching accounts while queued aborts before sending the next inference',
   }
   assert.equal(handler.stats().requestsMade, 2);
   client.session = { status: 'connected', sharing: true, profileId: 'profile-b' };
+  const firstRejected = assert.rejects(first, /account|profile|changed/i);
+  const secondRejected = assert.rejects(second, /account|profile|changed/i);
   release();
-  await first;
-  await assert.rejects(second, /account|profile|changed/i);
+  await Promise.all([firstRejected, secondRejected]);
   assert.equal(client.calls.length, 1);
 });
 
@@ -258,4 +259,159 @@ test('generic provider transport failures also stop native automatic HTTP retrie
   const json = await response.json();
   assert.doesNotMatch(JSON.stringify(json), /private source text/);
   assert.equal(client.calls.length, 1);
+});
+
+test('cancelling an in-flight PDF request forwards AbortSignal into official SDK and never caches it', async () => {
+  let sawAbort = false;
+  const client = fakeClient(opts => new Promise((resolve, reject) => {
+    assert.ok(opts.signal, 'SDK must receive a cancellable signal');
+    opts.signal.addEventListener('abort', () => {
+      sawAbort = true;
+      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    }, { once: true });
+  }));
+  const handler = bridge(client);
+  const controller = new AbortController();
+  const pending = handler.complete(request('first'), { signal: controller.signal });
+  for (let i = 0; i < 40 && client.calls.length === 0; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(client.calls.length, 1);
+  controller.abort();
+  await assert.rejects(pending, /abort/i);
+  assert.equal(sawAbort, true);
+  assert.equal(handler.stats().cacheHits, 0);
+});
+
+test('cancelled queued PDF segment never reaches SDK after earlier segment finishes', async () => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const client = fakeClient(async () => { await wait; return { text: '完了' }; });
+  const handler = bridge(client);
+  const first = handler.complete(request('first'));
+  for (let i = 0; i < 40 && client.calls.length === 0; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const controller = new AbortController();
+  const queued = handler.complete(request('second'), { signal: controller.signal });
+  for (let i = 0; i < 40 && handler.stats().requestsMade < 2; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  controller.abort();
+  release();
+  await first;
+  await assert.rejects(queued, /abort/i);
+  assert.equal(client.calls.length, 1);
+});
+
+test('switching ChatGPT profiles during inference rejects stale completion and its cache', async () => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const client = fakeClient(async () => { await wait; return { text: '完了' }; });
+  const handler = bridge(client);
+  const pending = handler.complete(request('scientific text'));
+  for (let i = 0; i < 40 && client.calls.length === 0; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  client.session = { status: 'connected', sharing: true, profileId: 'profile-b' };
+  release();
+  await assert.rejects(pending, /profile|account|changed/i);
+  client.session = { status: 'connected', sharing: true, profileId: 'profile-a' };
+  await handler.complete(request('scientific text'));
+  assert.equal(client.calls.length, 2);
+});
+
+test('HTTP client disconnect cancels a pending inference before result can consume further quota', async (t) => {
+  let aborted = false;
+  const client = fakeClient(opts => new Promise((resolve, reject) => {
+    if (opts.signal) opts.signal.addEventListener('abort', () => {
+      aborted = true;
+      reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    }, { once: true });
+  }));
+  const server = createLoopbackServer({ bridge: bridge(client), proxySecret: 'disconnect-secret' });
+  const info = await server.listen(0);
+  t.after(() => server.close());
+  const controller = new AbortController();
+  const url = 'http://127.0.0.1:' + info.port + '/v1/chat/completions';
+  const requested = fetch(url, {
+    method: 'POST', headers: { authorization: 'Bearer disconnect-secret',
+      'content-type': 'application/json' },
+    body: JSON.stringify(request('stop this request')),
+    signal: controller.signal,
+  });
+  for (let i = 0; i < 40 && client.calls.length === 0; i++) {
+    await new Promise(resolve => setTimeout(resolve, 3));
+  }
+  assert.equal(client.calls.length, 1);
+  controller.abort();
+  await assert.rejects(requested, /abort/i);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(aborted, true);
+});
+
+test('cancelling one of two identical in-flight callers preserves the remaining caller', async () => {
+  let release;
+  let sdkAborts = 0;
+  const client = fakeClient(opts => new Promise((resolve, reject) => {
+    release = () => resolve({ text: '共同利用 __MATH_0__' });
+    opts.signal.addEventListener('abort', () => {
+      sdkAborts++;
+      reject(Object.assign(new Error('unexpected upstream abort'), { name: 'AbortError' }));
+    }, { once: true });
+  }));
+  const handler = bridge(client);
+  const abandoned = new AbortController();
+  const active = new AbortController();
+  const a = handler.complete(request('same __MATH_0__'), { signal: abandoned.signal });
+  const aRejected = assert.rejects(a, /abort/i);
+  for (let i = 0; i < 40 && client.calls.length === 0; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const b = handler.complete(request('same __MATH_0__'), { signal: active.signal });
+  for (let i = 0; i < 40 && handler.stats().cacheHits === 0; i++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(handler.stats().cacheHits, 1);
+  abandoned.abort();
+  await aRejected;
+  assert.equal(sdkAborts, 0);
+  release();
+  const translated = await b;
+  assert.equal(translated.choices[0].message.content, '共同利用 __MATH_0__');
+  assert.equal(client.calls.length, 1);
+  assert.equal(sdkAborts, 0);
+});
+
+test('authenticated per-server status accounts for refused translation segments', async (t) => {
+  const client = fakeClient();
+  const handler = bridge(client, { maxRequests: 1 });
+  const server = createLoopbackServer({ bridge: handler, proxySecret: 'status-only-secret' });
+  const info = await server.listen(0);
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + info.port;
+  const headers = { authorization: 'Bearer status-only-secret' };
+  const denied = await fetch(base + '/v1/pdftr/status');
+  assert.equal(denied.status, 401);
+  const beforeResponse = await fetch(base + '/v1/pdftr/status', { headers });
+  assert.equal(beforeResponse.status, 200);
+  const before = await beforeResponse.json();
+  assert.equal(before.successfulResponses, 0);
+  assert.equal(before.rejectedResponses, 0);
+  assert.match(before.instanceId, /^[a-f0-9-]{32,40}$/i);
+  assert.equal(before.modelAlias, 'pdftr-siwc');
+  const send = text => fetch(base + '/v1/chat/completions', {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify(request(text)),
+  });
+  assert.equal((await send('first')).status, 200);
+  assert.equal((await send('second')).status, 403);
+  const after = await (await fetch(base + '/v1/pdftr/status', { headers })).json();
+  assert.equal(after.instanceId, before.instanceId);
+  assert.equal(after.successfulResponses, 1);
+  assert.equal(after.rejectedResponses, 1);
+  assert.equal(after.requestsMade, 1);
+  assert.equal(after.requestCap, 1);
+  assert.equal(client.calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(after), /status-only-secret|first|second|profile-a/);
 });

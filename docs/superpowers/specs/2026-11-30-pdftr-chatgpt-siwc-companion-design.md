@@ -1,6 +1,6 @@
 # PDFTR — ChatGPT Plan Translation Companion (isolated design)
 
-**Status:** local CLI/bridge/driver implemented and synthetic-tested; real SIWC OAuth, live model call and full PDF E2E not verified, not production-ready.
+**Status:** local CLI/bridge/driver implemented; real one-page BabelDOC PDF end-to-end with synthetic Companion tested. Real SIWC OAuth and live model call not verified; not production-ready.
 **Source:** PDFTR release bfdcb0c (2026-11-30); original repo branch https://github.com/oligamiq/pdf2zh-web-translator/tree/feat/siwc-local-companion-20261130.
 **Goal:** enable PDFTR's extracted text to be translated with an eligible user's authorized ChatGPT plan, without placing subscription credentials on the shared PDFTR Worker or public PC API.
 
@@ -27,6 +27,12 @@
 - `companion/src/linuxSecretServiceEncryption.mjs`, `siwcRuntime.mjs`, `cli.mjs`: Linux OS Secret Service AES-256-GCM encryption, explicit initialization, separately loaded official DevKit, interactive sign-in/status/models/serve/disconnect commands. No SDK code bundled or actual login attempted; `secret-tool` not installed in current host.
 - `companion/scripts/local_pdf_driver.py`: validates 0600 local proxy-key file and IPv4 loopback endpoint, uses pdf2zh-next OpenAICompatible translator, one worker, safe output staging and PDFTR Japanese quality gate. No public Worker/PC API changes.
 - Test evidence: 33 Node tests and 4 Python tests PASS; native `SettingsModel` validated inside production-candidate Docker image with networking disabled; real Python OpenAI SDK JSON/SSE against local fake-auth bridge PASS. No actual PDF or ChatGPT quota inference was used.
+
+## Later native PDF integration safety gate (2026-11-30)
+
+The actual pinned PDFTR engine can produce and publish a PDF even when many local OpenAI-compatible segments return HTTP 403 due an intentionally low one-request limit; the original Japanese/Chinese language quality check alone does not prove translation completeness (reproduced in a real one-page native run). The local bridge now exposes an authenticated, loopback-only `GET /v1/pdftr/status` with an ephemeral server instance ID and counters for successful/refused translation responses. The local PDF driver snapshots those counters before and after the native subprocess, and refuses to publish staging output if the process restarted, no successful responses occurred, or any rejections occurred. This was verified RED/GREEN with the same actual one-page PDF and synthetic AI, and is independent of ChatGPT plan entitlement.
+
+HTTP socket cancellation propagates AbortSignal into the separately installed SDK. Coalesced identical calls share the same upstream inference without allowing one lost waiter to cancel active peers. ChatGPT profile changes during or before inference reject stale output before caching. Normal one-page PDF acceptance passed with six actual synthetic inference calls, seven HTTP responses, a matching radical overbar, and no CJK compatibility ideographs. Existing 14-page real-provider formula quality regression remains open.
 
 ## Explicitly not done yet
 

@@ -90,6 +90,42 @@ function completion(text, alias) {
  * Local-only adapter. All OAuth credentials remain inside the trusted client.
  * Calls are serialized and exact-match requests are coalesced. Inference is never retried.
  */
+function cancelledError() {
+  return new BridgeError('PDFTR local Companion request aborted.', 403, 'request_aborted');
+}
+function ensureActive(signal) {
+  if (signal?.aborted) throw cancelledError();
+}
+/**
+ * Each concurrent equivalent caller owns one waiter, not the SDK request.
+ * Disconnecting one caller aborts the upstream inference only when the last
+ * interested caller has gone away.
+ */
+function awaitEntry(entry, signal) {
+  ensureActive(signal);
+  entry.waiters++;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (aborted) => {
+      if (settled) return false;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      entry.waiters--;
+      if (aborted && entry.waiters === 0) entry.controller.abort();
+      return true;
+    };
+    const onAbort = () => { if (finish(true)) reject(cancelledError()); };
+    entry.run.then(
+      value => { if (finish(false)) resolve(value); },
+      error => { if (finish(false)) reject(error); },
+    );
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    }
+  });
+}
+
 export function createChatCompletionsBridge({ client, model, alias = 'pdftr-siwc', limits = {} }) {
   if (!client || typeof client.getSession !== 'function' || typeof client.listModels !== 'function' ||
     typeof client.streamResponse !== 'function') throw new Error('Official SIWC client required.');
@@ -99,9 +135,11 @@ export function createChatCompletionsBridge({ client, model, alias = 'pdftr-siwc
   let serial = Promise.resolve(), requestCount = 0, totalInputChars = 0, cacheHits = 0;
   let stopped = false;
 
-  async function complete(body) {
+  async function complete(body, { signal } = {}) {
+    ensureActive(signal);
     const normalized = normalize(body, model, alias, caps);
     const session = await client.getSession();
+    ensureActive(signal);
     if (!session || session.status !== 'connected' || typeof session.profileId !== 'string') {
       throw new BridgeError('ChatGPT account is not connected.', 401, 'sign_in_required');
     }
@@ -110,6 +148,7 @@ export function createChatCompletionsBridge({ client, model, alias = 'pdftr-siwc
     }
     if (stopped) throw new BridgeError('ChatGPT plan usage is paused after limit error.', 429, 'usage_paused');
     const models = await client.listModels();
+    ensureActive(signal);
     if (!Array.isArray(models) || !models.some(m => m?.slug === model)) {
       throw new BridgeError('Selected model not in account catalog.', 403, 'model_not_available');
     }
@@ -124,7 +163,7 @@ export function createChatCompletionsBridge({ client, model, alias = 'pdftr-siwc
     }
     if (pending.has(key)) {
       cacheHits++;
-      return completion(await pending.get(key), alias);
+      return completion(await awaitEntry(pending.get(key), signal), alias);
     }
     if (requestCount >= caps.maxRequests) {
       throw new BridgeError('Per-session request limit reached.', 429, 'request_limit_exceeded');
@@ -134,9 +173,12 @@ export function createChatCompletionsBridge({ client, model, alias = 'pdftr-siwc
     }
     requestCount++;
     totalInputChars += normalized.inputChars;
+    const entry = { controller: new AbortController(), waiters: 0, run: null };
     const run = serial.catch(() => {}).then(async () => {
-      // A queued inference must never use another profile after account switch.
+      ensureActive(entry.controller.signal);
+      // Do not send queued inference after disconnect, sharing revocation or profile change.
       const current = await client.getSession();
+      ensureActive(entry.controller.signal);
       if (current?.status !== 'connected' || current.sharing !== true ||
         current.profileId !== session.profileId) {
         throw new BridgeError('Selected ChatGPT account changed while request was queued.',
@@ -150,12 +192,19 @@ export function createChatCompletionsBridge({ client, model, alias = 'pdftr-siwc
       try {
         result = await client.streamResponse({
           model, input: normalized.input, instructions: normalized.instructions,
+          signal: entry.controller.signal,
         });
       } catch (error) {
-        // Latch before releasing the serial queue, not only when the caller
-        // later observes the rejection. Prevents queued extra spending.
         if (STOP_CODES.has(error?.code)) stopped = true;
         throw error;
+      }
+      ensureActive(entry.controller.signal);
+      const postSession = await client.getSession();
+      ensureActive(entry.controller.signal);
+      if (postSession?.status !== 'connected' || postSession.sharing !== true ||
+        postSession.profileId !== session.profileId) {
+        throw new BridgeError('Selected ChatGPT account changed during inference.',
+          409, 'profile_changed');
       }
       const text = result?.text;
       if (typeof text !== 'string' || !text.trim()) {
@@ -167,16 +216,17 @@ export function createChatCompletionsBridge({ client, model, alias = 'pdftr-siwc
       cache.set(key, text);
       return text;
     });
+    entry.run = run;
     serial = run.catch(() => {});
-    pending.set(key, run);
-    try {
-      return completion(await run, alias);
-    } catch (error) {
-      if (STOP_CODES.has(error?.code)) stopped = true;
-      throw error;
-    } finally {
-      pending.delete(key);
-    }
+    pending.set(key, entry);
+    run.then(
+      () => { if (pending.get(key) === entry) pending.delete(key); },
+      error => {
+        if (STOP_CODES.has(error?.code)) stopped = true;
+        if (pending.get(key) === entry) pending.delete(key);
+      },
+    );
+    return completion(await awaitEntry(entry, signal), alias);
   }
 
   return {
@@ -217,7 +267,17 @@ function authOk(authorization, secret) {
 export function createLoopbackServer({ bridge, proxySecret }) {
   if (!bridge || typeof bridge.complete !== 'function') throw new Error('Translation bridge required.');
   if (typeof proxySecret !== 'string' || proxySecret.length < 8) throw new Error('Local proxy secret required.');
+  // Non-secret, immutable server-instance ID prevents stale/mixed quota snapshots.
+  const instanceId = randomUUID();
+  let successfulResponses = 0, rejectedResponses = 0;
   const server = createServer(async (req, res) => {
+    let isTranslation = false;
+    const requestController = new AbortController();
+    const abortDisconnected = () => {
+      if (!res.writableEnded) requestController.abort();
+    };
+    req.once('aborted', abortDisconnected);
+    res.once('close', abortDisconnected);
     const write = (status, payload) => {
       if (!res.headersSent) res.writeHead(status, {
         'content-type': 'application/json; charset=utf-8',
@@ -238,6 +298,16 @@ export function createLoopbackServer({ bridge, proxySecret }) {
         return write(401, { error: { code: 'unauthorized' } });
       }
       const path = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+      if (path === '/v1/pdftr/status' && req.method === 'GET') {
+        const stats = bridge.stats();
+        return write(200, {
+          instanceId, modelAlias: bridge.modelAlias,
+          requestCap: bridge.limits.maxRequests,
+          successfulResponses, rejectedResponses,
+          requestsMade: stats.requestsMade, cacheHits: stats.cacheHits,
+          totalInputChars: stats.totalInputChars, stopped: stats.stopped,
+        });
+      }
       if (path === '/v1/models' && req.method === 'GET') {
         return write(200, { object: 'list', data: [{ id: bridge.modelAlias,
           object: 'model', owned_by: 'pdftr-siwc-local' }] });
@@ -245,31 +315,40 @@ export function createLoopbackServer({ bridge, proxySecret }) {
       if (path !== '/v1/chat/completions' || req.method !== 'POST') {
         return write(404, { error: { code: 'not_found' } });
       }
+      isTranslation = true;
       if (!String(req.headers['content-type'] || '').startsWith('application/json')) {
+        rejectedResponses++;
         return write(415, { error: { code: 'json_required' } });
       }
       if (Number(req.headers['content-length']) > bridge.limits.maxBodyBytes) {
+        rejectedResponses++;
         return write(413, { error: { code: 'body_too_large' } });
       }
       const buffers = [];
       let bytes = 0;
       for await (const chunk of req) {
         bytes += chunk.length;
-        if (bytes > bridge.limits.maxBodyBytes) return write(413, { error: { code: 'body_too_large' } });
+        if (bytes > bridge.limits.maxBodyBytes) {
+          rejectedResponses++;
+          return write(413, { error: { code: 'body_too_large' } });
+        }
         buffers.push(chunk);
       }
       let body;
       try { body = JSON.parse(Buffer.concat(buffers).toString('utf8')); }
       catch { throw new BridgeError('Invalid JSON request.'); }
-      const result = await bridge.complete(body);
+      const result = await bridge.complete(body, { signal: requestController.signal });
+      ensureActive(requestController.signal);
+      successfulResponses++;
       if (body.stream === true) {
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
         res.end(chunks(result));
       } else write(200, result);
     } catch (error) {
+      if (isTranslation) rejectedResponses++;
       const { status, body } = safeError(error);
-      write(status, body);
+      if (!res.writableEnded && !res.destroyed) write(status, body);
     }
   });
   return {

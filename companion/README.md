@@ -1,6 +1,6 @@
 # PDFTR ChatGPT SIWC Companion (local prototype)
 
-**State:** the local translation protocol, quota guards, CLI and PDFTR/BabelDOC driver are implemented and mock-tested. **No real ChatGPT OAuth sign-in, plan usage or end-to-end translated PDF has been verified.** No production Worker/PC API changes.
+**State:** the local translation protocol, quota guards, CLI and PDFTR/BabelDOC driver are implemented. **A real one-page PDF was successfully processed end-to-end by pinned native BabelDOC using only synthetic Companion replies.** Real ChatGPT OAuth, plan usage and real-model PDF translation remain unverified. No production Worker/PC API changes.
 
 ## Architecture
 
@@ -39,18 +39,26 @@ python3 companion/scripts/local_pdf_driver.py paper.pdf \
 # Remove --check ONLY when explicitly ready to consume ChatGPT plan usage.
 ```
 
-The driver forces one native translator worker, disables ambiguous cross-account engine cache, keeps input PDFs untouched, checks final Japanese PDF/glossary via PDFTR's current quality gate, and publishes only successful output. Inference may still use multiple requests for the same PDF: **the default 8-call budget usually cannot translate a full paper**. Raise `--max-requests` only with deliberate measured limits and acceptance tests; the shared ChatGPT plan quota is not inferred from character or prompt-cache counts.
+The driver forces one native translator worker, disables ambiguous cross-account engine cache, keeps input PDFs untouched, checks final Japanese PDF/glossary, and compares authenticated `/v1/pdftr/status` counters before and after translation. If **any** AI request was rejected, no AI response succeeded, or the Companion restarted, the staged output is discarded even when BabelDOC produced a PDF. A quota-exhausted partial PDF is never published. Inference may still use multiple requests for the same PDF: **the default 8-call budget usually cannot translate a full paper**. Raise `--max-requests` only with deliberate measured limits and acceptance tests; the shared ChatGPT plan quota is not inferred from character or prompt-cache counts.
 
 ## Safety and testing
 
-Default Companion limits: **8 unique inference attempts per server session**, 4,000 input characters/request, 30,000 total source input characters per process, and 64,000 output characters per request. Failed attempts consume the local counter. Requests are serialized and exact-match concurrent requests coalesce; completed responses are cached in memory keyed by ChatGPT profile ID, model and full normalized prompt. Cache misses and profile changes never automatically retry. Inference errors return non-retryable HTTP 403 to protect the native translator from hundreds of 429/5xx retries. Error bodies do not include submitted text or tokens.
+Default Companion limits: **8 unique inference attempts per server session**, 4,000 input characters/request, 30,000 total source input characters per process, and 64,000 output characters per request. Failed attempts consume the local counter. Requests are serialized and exact-match concurrent requests coalesce; completed responses are cached in memory keyed by ChatGPT profile ID, model and full normalized prompt. Cancelled HTTP clients propagate AbortSignal to the official SDK; one aborted duplicate caller does not cancel other active callers. Queued and in-flight requests are rejected if ChatGPT profile/sharing changes; revoked or cancelled results never enter the cache. Cache misses and profile changes never automatically retry. Inference errors return non-retryable HTTP 403 to protect the native translator from hundreds of 429/5xx retries. Error bodies do not include submitted text or tokens.
 
 ```sh
 npm --prefix companion test
 python3 -m unittest discover -s companion/tests -p test_local_pdf_driver.py -v
 ```
 
-Both protocols use synthetic model clients and local-only HTTP in automated tests. A separate offline Docker check validates the actual pinned PDFTR `SettingsModel` for the proposed driver; it does not test real PDF typesetting, SIWC scope, billing or live inference.
+## Measured native one-page integration (synthetic AI, 2026-11-30)
+
+A real English one-page PDF (the existing PDFTR radical-overbar QA fixture) was translated end-to-end by the production-candidate `pdftr-pc-api:ja-unicode-7284846-candidate` Docker image, calling a synthetic SIWC client through this actual local bridge. The native driver accepted and published both mono/dual PDFs after 51 engine progress events, 6 distinct upstream model calls, 1 in-memory cache hit, 7 successful HTTP responses and **0 rejections**. Total input was 12,883 characters, max per call 2,966. PDF pages remained 1/1, isolated radical overbar matched its image transform, source/output drawings 33/33, and CJK compatibility glyphs 0 in output. **No ChatGPT login, quota or real inference took place.**
+
+The native engine was also tested with an intentionally restrictive **one-call limit**: without the status check, BabelDOC silently published a partially untranslated PDF despite subsequent 403 refusals (confirmed RED). With the new counter gate, that same real PDF run raised `Companion rejected an AI translation segment`, exit code 1, **no published output** (GREEN). It then passed the normal six-call test using the same new gate. The actual upstream token quota/cost is not known.
+
+The reproducible local test fixtures are `tests/fixtures/local_synthetic_server.mjs` (local synthetic authorized SDK object; no OAuth or external AI) and `tests/fixtures/run_native_companion.py` (actual pinned Docker/BabelDOC driver). They must be run with a fresh writable `/work` mount, the branch mounted read-only at `/feature`, a local Node mock server on `127.0.0.1:18794`, and `--network host` for Docker localhost access; do not connect real credentials. This synthetic integration is deliberately **opt-in** and not part of `npm test`.
+
+The automated Node suite tests cancellation, profile changes, deduplication and authenticated failure counters. The Python suite tests fail-closed publication rules. Neither suite nor the one-page mock E2E proves actual SDK entitlement, plan quota sharing, long-paper math correctness or production readiness.
 
 ## Pending acceptance
 

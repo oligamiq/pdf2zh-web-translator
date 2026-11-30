@@ -69,6 +69,48 @@ def make_settings(settings_cls, output_dir: str, base_url: str, proxy_key: str, 
     )
 
 
+def read_bridge_status(endpoint: str, proxy_key: str) -> dict:
+    """Fetch sanitized loopback-only counters without honoring proxy environment."""
+    import httpx
+    local_endpoint(endpoint)
+    try:
+        with httpx.Client(timeout=5.0, trust_env=False, follow_redirects=False) as client:
+            response = client.get(endpoint + "/pdftr/status",
+                                  headers={"Authorization": "Bearer " + proxy_key})
+            if response.status_code != 200:
+                raise RuntimeError("The local Companion status endpoint refused the request.")
+            data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError("Malformed Companion status")
+        return data
+    except (httpx.HTTPError, ValueError) as exc:
+        raise RuntimeError("Could not verify the local Companion status.") from exc
+
+
+def validate_bridge_result(before: dict, after: dict) -> int:
+    """Reject native PDFs if ANY translation segment failed or server restarted."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        raise RuntimeError("Invalid Companion counter status.")
+    fields = ("successfulResponses", "rejectedResponses", "requestsMade")
+    for record in (before, after):
+        if any(type(record.get(key)) is not int or record[key] < 0 for key in fields):
+            raise RuntimeError("Invalid Companion counter status.")
+        if not isinstance(record.get("instanceId"), str) or not record["instanceId"]:
+            raise RuntimeError("Invalid Companion instance status.")
+        if record.get("modelAlias") != "pdftr-siwc":
+            raise RuntimeError("Invalid Companion model status.")
+    if before["instanceId"] != after["instanceId"]:
+        raise RuntimeError("Companion instance restarted during PDF translation.")
+    if any(after[key] < before[key] for key in fields):
+        raise RuntimeError("Invalid Companion counter reset during translation.")
+    if after["rejectedResponses"] != before["rejectedResponses"]:
+        raise RuntimeError("Companion rejected an AI translation segment; PDF incomplete.")
+    successes = after["successfulResponses"] - before["successfulResponses"]
+    if successes < 1:
+        raise RuntimeError("PDF translation had no successful Companion inference responses.")
+    return successes
+
+
 async def translate_file(source: Path, target: Path, endpoint: str, proxy_key: str) -> None:
     project_api = Path(__file__).resolve().parents[2] / "pc-api-python"
     sys.path.insert(0, str(project_api))
@@ -78,6 +120,7 @@ async def translate_file(source: Path, target: Path, endpoint: str, proxy_key: s
     from translation_language_quality import validate_translation_language
 
     reject_previously_translated_pdf(str(source), str(target) + ".preflight.log")
+    bridge_before = read_bridge_status(endpoint, proxy_key)
     if target.exists():
         raise FileExistsError("Output directory already exists; choose a fresh destination.")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -91,12 +134,15 @@ async def translate_file(source: Path, target: Path, endpoint: str, proxy_key: s
                 # Avoid logging text, prompt fragments, account identity or secrets.
                 events_seen += 1
         validate_translation_language(str(source), str(stage), "ja")
+        bridge_after = read_bridge_status(endpoint, proxy_key)
+        valid_segments = validate_bridge_result(bridge_before, bridge_after)
         if not list(stage.rglob("*.pdf")):
             raise RuntimeError("Translation produced no PDF output.")
         stage.rename(target)
         print("PDFTR local translation published after Japanese PDF/glossary validation.")
         print("Output directory:", target)
         print("Engine progress events:", events_seen)
+        print("Verified successful Companion translation responses:", valid_segments)
     finally:
         if stage.exists():
             shutil.rmtree(stage)
