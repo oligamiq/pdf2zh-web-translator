@@ -1,7 +1,7 @@
 # PDFTR — ChatGPT Plan Translation Companion (isolated design)
 
 **Status:** approved direction for a private proof-of-concept; not production-ready.
-**Source:** PDFTR release bfdcb0c (2026-11-30); fork https://github.com/oligamiq/pdftr-chatgpt-siwc.
+**Source:** PDFTR release bfdcb0c (2026-11-30); original repo branch https://github.com/oligamiq/pdf2zh-web-translator/tree/feat/siwc-local-companion-20261130.
 **Goal:** enable PDFTR's extracted text to be translated with an eligible user's authorized ChatGPT plan, without placing subscription credentials on the shared PDFTR Worker or public PC API.
 
 ## Boundaries
@@ -12,7 +12,7 @@
 - The public PDFTR site cannot offer ChatGPT-plan translation as a multitenant SaaS merely because the OSS local flow works. Commercial/hosted use requires an applicable OpenAI approval path.
 - For a remote user-owned VM, follow the official documented transfer procedure (complete sign-in locally; secure transfer; distinct host ID). Do not reuse a laptop host ID on a remote VM.
 
-## Minimal slice in this fork
+## Minimal slice on this branch
 
 - Add an isolated, dependency-free Companion translation orchestration module usable with a trusted SIWC DevKit client object.
 - Require explicit sharing permission, account-specific available model, cache namespace, per-job hard caps, sequential requests, and exact-match cached results.
