@@ -1,71 +1,81 @@
-# PDFTR ChatGPT SIWC Companion (local prototype)
+# PDFTR ChatGPT plan Companion — independent MIT SIWC integration
 
-**State:** the local translation protocol, quota guards, CLI and PDFTR/BabelDOC driver are implemented. **A real one-page PDF was successfully processed end-to-end by pinned native BabelDOC using only synthetic Companion replies.** Real ChatGPT OAuth, plan usage and real-model PDF translation remain unverified. No production Worker/PC API changes.
+**Implementation status (2026-12-01):** The default local Companion uses the independent MIT Python package [`chatgpt-plan-auth`](https://github.com/guberm/chatgpt-plan-auth), pinned to `1.0.2`, **not** OpenAI's noncommercial-licensed DevKit. Its real OAuth/Responses flow is coded and verified with mocked HTTP, but **real ChatGPT sign-in, Free plan inference entitlement and actual quota usage have NOT been tested**. No production/Cloudflare changes.
 
 ## Architecture
 
-`BabelDOC / pdf2zh-next (user's machine)` -> `http://127.0.0.1:18789/v1/chat/completions` -> `Companion` -> separately installed, authorized OpenAI `@siwc/local` -> public Responses API.
+`user's local PDFTR/BabelDOC` -> authenticated `127.0.0.1:18789/v1/chat/completions` (Node) -> isolated Python worker `-I`, one process per command -> user-owned Secret Service credentials -> **official** SIWC OAuth and `https://api.openai.com/v1/responses`.
 
-The local proxy converts text-only Chat Completions requests to the official SDK's `streamResponse({model,input,instructions})` interface, and returns completed Chat Completions JSON or SSE. The SDK itself enforces `store:false`, `stream:true` and terminal `response.completed`; do **not** proxy ChatGPT `backend-api`.
+- Only an independently published MIT client is used for PKCE, dynamic client registration (`dynamic_agent_client`), credential-refresh handling and real account model catalog. No browser cookies, ChatGPT `backend-api`, API key, partner secret or noncommercial DevKit code is used.
+- The Python layer separately verifies the OAuth **ID token signature against OpenAI's JWKS**, its issuer, audience, nonce, expiration and subject **before** saving. On refresh it retains the previously verified ID token rather than storing an unverified replacement. The selected user's issued client ID and opaque stable host ID must remain unchanged.
+- OAuth credentials (access/refresh/ID tokens) are stored exclusively in the local **Linux Secret Service OS keyring**, through `secret-tool`, with no plaintext file fallback. Host ID and interprocess refresh lock are under an owner-only local state directory (`~/.config/pdftr-chatgpt-plan`, or `XDG_CONFIG_HOME`). No tokens are returned to Node or written to CLI logs.
+- The Python process uses an exclusive Linux host lock, preventing concurrent token-rotation races. It only sends `store:false` and `stream:true`, accepts text-only requests and refuses incomplete Responses streams; the model is selected from the **actual account catalog**. It never retries a failed inference (including 429, 5xx).
+- Node retains its existing account-scoped in-memory cache, local API secret, sequential queue, cancellation, request/input caps, quota latch and native PDF staging/quality gate.
 
-## Licensing and deployment restrictions
+## Licensing and availability
 
-The official [OpenAI Sign in with ChatGPT DevKit](https://github.com/openai/sign-in-with-chatgpt-devkit) is licensed under the **Sign-in with ChatGPT DevKit Noncommercial License v1.0**. Its `@siwc/local` package belongs to the DevKit source tree, not the public npm registry. **We do not copy, vendor, install or redistribute its code in this repository.** Do not run or deploy the SDK for commercial development or public PDFTR hosting without the required separate license and integration approval. This project's independently authored protocol wrapper does not grant ChatGPT plan-sharing eligibility or SIWC permissions.
+`chatgpt-plan-auth==1.0.2` has an MIT license (upstream Git SHA `83505ca57fd490603cc52c216723a53d195f5a70`, PyPI published 2026-10-16). **The upstream library is not vendored.** Separate code licenses do not grant rights to commercial or hosted SIWC plan sharing under OpenAI's applicable service terms. A user can sign in without receiving `chatgpt.tokens.use.direct`; such accounts are shown as connected but cannot send inference. **ChatGPT Free inference access remains unverified.** Never promise or bill for a plan usage path on an ineligible account.
 
-## Local-only setup (only if the SDK license and SIWC eligibility allow it)
+Do not expose this Companion as a shared/multitenant HTTP proxy, forward its bearer token or OAuth credentials to the PDFTR public site or store credentials in Cloudflare. Public PDFTR service translation stays on its existing provider paths until there is separate product authorization.
 
-Prerequisites: Linux desktop, Node.js 22+, unlocked Secret Service keyring, `secret-tool` (provided by `libsecret-tools`), and a separately built official SDK module at an **absolute** path. You must supply that module yourself if authorized; it is not installed by `npm install` here.
+## Local-only setup (Linux)
+
+Requirements: Node 22+, Python 3.10+, an unlocked Linux Secret Service keyring (`gnome-keyring` or equivalent), `secret-tool` from `libsecret-tools`, and a user-controlled graphical browser. On Debian/Ubuntu, `libsecret-tools` provides the command; the current Xubuntu test host **does not have it installed**. No account sign-in was attempted in automated tests.
 
 ```sh
-export PDFTR_SIWC_SDK_MODULE=/authorized/path/to/devkit/packages/local/dist/index.js
-cd companion
-node src/cli.mjs init-key        # Explicitly create OS-keyring encryption key
-node src/cli.mjs login           # System browser, local OAuth/PKCE; user grants sharing
-node src/cli.mjs status
-node src/cli.mjs models          # Choose a slug returned for this account
-node src/cli.mjs serve --model THE_RETURNED_MODEL_SLUG --port 18789
+# From the PDFTR original repository feature branch root:
+uv venv companion/.venv --python python3
+uv pip sync companion/python/requirements-lock.txt \
+  --python companion/.venv/bin/python --require-hashes
+
+node companion/src/cli.mjs check-keyring  # Confirms OS keyring access; no OAuth inference
+node companion/src/cli.mjs login          # Explicit browser OAuth/PKCE registration
+node companion/src/cli.mjs status         # Distinguishes connected vs sharing-permitted
+node companion/src/cli.mjs models         # Real model slugs; no speculative defaults
+node companion/src/cli.mjs serve --model MODEL_FROM_LIST --port 18789 --max-requests 8
 ```
 
-The CLI prints a path to a temporary **0600 local proxy secret file**; do not paste its contents into chat, version control or public web UI. The credential encryption key remains in the system keyring, and the SDK encrypts OAuth state inside the user-owned config directory. The server binds only `127.0.0.1`, requires a bearer token, and rejects requests with browser Origin headers. The SDK module and keyring are **not** provisioned in the current Xubuntu environment; live sign-in is not tested.
+`PDFTR_PLAN_PYTHON` can override the venv Python interpreter if needed. The former `init-key` CLI command remains an alias of `check-keyring`, but **does not create or rotate an encryption key**; credentials are stored natively by Secret Service. `login` is the only command that starts the system browser and asks for plan-sharing consent. If an account is Free and does not grant that permission, normal local PDFTR provider fallbacks remain separate and explicitly labeled; the Companion must not silently switch to paid OpenAI API billing.
 
-In another terminal, in a local Python environment with the pinned PDFTR `pdf2zh-next`, BabelDOC, fonts and other dependencies installed:
+The server prints the path to an ephemeral **owner-only (0600) proxy API secret file**, not the secret itself. Use it only with the local PDF driver:
 
 ```sh
 python3 companion/scripts/local_pdf_driver.py paper.pdf \
   --output ./translated-siwc \
   --endpoint http://127.0.0.1:18789/v1 \
   --api-key-file /path/printed/by/companion/proxy-secret \
-  --check     # Validation only; no inference
-# Remove --check ONLY when explicitly ready to consume ChatGPT plan usage.
+  --check
+# Remove --check only when the user explicitly wants to spend their eligible plan quota.
 ```
 
-The driver forces one native translator worker, disables ambiguous cross-account engine cache, keeps input PDFs untouched, checks final Japanese PDF/glossary, and compares authenticated `/v1/pdftr/status` counters before and after translation. If **any** AI request was rejected, no AI response succeeded, or the Companion restarted, the staged output is discarded even when BabelDOC produced a PDF. A quota-exhausted partial PDF is never published. Inference may still use multiple requests for the same PDF: **the default 8-call budget usually cannot translate a full paper**. Raise `--max-requests` only with deliberate measured limits and acceptance tests; the shared ChatGPT plan quota is not inferred from character or prompt-cache counts.
+The driver expects the *full pinned PDFTR native Python image/dependencies*. The `--check` option performs validation only, with no AI inference. A full paper can require many requests: **default 8 unique inference calls per Companion process**, max 4,000 input chars per call and 30,000 total source chars. Failed calls count toward this local budget. It is NOT an estimate of remaining ChatGPT Free/Plus credit. Never auto-retry to defeat quota limits.
 
-## Safety and testing
+## Fail-closed PDF publication
 
-Default Companion limits: **8 unique inference attempts per server session**, 4,000 input characters/request, 30,000 total source input characters per process, and 64,000 output characters per request. Failed attempts consume the local counter. Requests are serialized and exact-match concurrent requests coalesce; completed responses are cached in memory keyed by ChatGPT profile ID, model and full normalized prompt. Cancelled HTTP clients propagate AbortSignal to the official SDK; one aborted duplicate caller does not cancel other active callers. Queued and in-flight requests are rejected if ChatGPT profile/sharing changes; revoked or cancelled results never enter the cache. Cache misses and profile changes never automatically retry. Inference errors return non-retryable HTTP 403 to protect the native translator from hundreds of 429/5xx retries. Error bodies do not include submitted text or tokens.
+Actual pinned PDFTR/BabelDOC can yield partially untranslated PDFs even after translation 403 failures. The local driver therefore snapshots the authenticated Companion `/v1/pdftr/status` counters before and after native typesetting, and refuses to publish output if ANY translation request was rejected, no translation response succeeded, or the local server restarted. It also runs PDFTR's existing Japanese/Chinese glossary and output quality checks. Originals remain untouched.
+
+## Tests (no account, inference or secrets required)
 
 ```sh
 npm --prefix companion test
-python3 -m unittest discover -s companion/tests -p test_local_pdf_driver.py -v
+companion/.venv/bin/python -m unittest discover -s companion/tests -p 'test_*.py' -q
 ```
 
-## Measured native one-page integration (synthetic AI, 2026-11-30)
+New offline tests include signed-vs-forged JWT/JWKS validation, PKCE callback state and issued client ID, keyring-only persistence, owner-only host ID and interprocess refresh lock, token rotation preserving verified identity, account-scoped real model catalog, one single unsaved streamed Responses request and non-retried quota refusal using actual `chatgpt-plan-auth`, Node->Python child communication, HTTP->Python bridge, and Free/no-sharing rejection before inference.
 
-A real English one-page PDF (the existing PDFTR radical-overbar QA fixture) was translated end-to-end by the production-candidate `pdftr-pc-api:ja-unicode-7284846-candidate` Docker image, calling a synthetic SIWC client through this actual local bridge. The native driver accepted and published both mono/dual PDFs after 51 engine progress events, 6 distinct upstream model calls, 1 in-memory cache hit, 7 successful HTTP responses and **0 rejections**. Total input was 12,883 characters, max per call 2,966. PDF pages remained 1/1, isolated radical overbar matched its image transform, source/output drawings 33/33, and CJK compatibility glyphs 0 in output. **No ChatGPT login, quota or real inference took place.**
+**Earlier pinned real-PDF synthetic acceptance (2026-11-30):** One-page English scientific PDF: native engine 51 progress events, 6 synthetic inference calls, 1 cache hit, 7 successful HTTP completions, original/output radical-bar vector geometry PASS, CJK compatibility glyph count 0. With a deliberately restrictive single-call budget, the old driver incorrectly published a partial PDF; the counter-gate revision exited with failure and published nothing. The current independent Python/Node adapter is unit/integration mocked; **no live ChatGPT/OpenAI inference or full paper proof**.
 
-The native engine was also tested with an intentionally restrictive **one-call limit**: without the status check, BabelDOC silently published a partially untranslated PDF despite subsequent 403 refusals (confirmed RED). With the new counter gate, that same real PDF run raised `Companion rejected an AI translation segment`, exit code 1, **no published output** (GREEN). It then passed the normal six-call test using the same new gate. The actual upstream token quota/cost is not known.
+## New MIT Python worker native-PDF acceptance (2026-12-01)
 
-The reproducible local test fixtures are `tests/fixtures/local_synthetic_server.mjs` (local synthetic authorized SDK object; no OAuth or external AI) and `tests/fixtures/run_native_companion.py` (actual pinned Docker/BabelDOC driver). They must be run with a fresh writable `/work` mount, the branch mounted read-only at `/feature`, a local Node mock server on `127.0.0.1:18794`, and `--network host` for Docker localhost access; do not connect real credentials. This synthetic integration is deliberately **opt-in** and not part of `npm test`.
+A fresh real-pdf integration ran the pinned `pdftr-pc-api:ja-unicode-7284846-candidate` BabelDOC container against the **genuine Node-to-Python subprocess transport**. The Python worker was a **synthetic response fixture** (no OAuth or real OpenAI calls). Actual output was published after 52 native progress events, **7 successful HTTP translation responses**, 6 unique synthetic Python inference calls and 1 cache hit (12,883 input chars). The existing JavaScript bridge's quota counters and Python native publication gate both accepted, and PyMuPDF explicitly verified the moved vector radical overbar matched the relocated radical image; drawing objects 33 vs 33. QA output: `/mnt/hdd/pdftr-mit-siwc-native-e2e-20261201/companion-mit-python-output`. Logs: `/tmp/pdftr-mit-native-python-engine-20261201.log` and `/tmp/pdftr-mit-native-python-server-20261201.log`.
 
-The automated Node suite tests cancellation, profile changes, deduplication and authenticated failure counters. The Python suite tests fail-closed publication rules. Neither suite nor the one-page mock E2E proves actual SDK entitlement, plan quota sharing, long-paper math correctness or production readiness.
+This validates **transport and typesetting with mock inference only**, not actual `chatgpt-plan-auth` authentication/Free account entitlements or real Japanese specialist terminology. The separate Python tests exercise the actual MIT package's OAuth/Models/Responses code with mocked HTTP/JWKS, including one non-retried limit error and a signed-versus-forged JWT.
 
 ## Pending acceptance
 
-- Obtain applicable SIWC licensing/hosting entitlement; use the approved SDK auth flow and an unlocked OS keyring on a user-controlled machine.
-- Perform an interactive SIWC sign-in with explicit `chatgpt.tokens.use.direct` permission, model discovery, a single explicitly initiated inference, and actual usage measurement.
-- Validate local PDF translation with official SDK end-to-end, final Japanese quality, specialized WPT glossary, inline math/vector fidelity and robust cancellation. Recheck the pre-existing unresolved radical-overbar regression on the 14-page test paper.
-- Decide a safe account-specific persistent cache and per-document session budget before longer PDFs. The current cache is only in memory and the default cap is per Companion process.
-- Do not route a public/multitenant PDFTR job through a user's SIWC subscription or deploy this branch to Cloudflare without separate approval.
+- Install/configure/unlock the real OS keyring on a user-controlled machine and explicitly sign in through an authorized account. Validate the browser callback, issued OAuth client, refresh and cancellation in a real environment.
+- Test a real **ChatGPT Free** account: OAuth scope grant, `listModels()` catalog, one explicitly authorized and capped Responses request, and whether a plan quota actually gets spent. An OSS client being installable does not automatically make Free inference available.
+- Measure real output quality, Japanese WPT vocabulary, 14-page mathematical radical/vector fidelity, remaining quota, per-document budgets and account-switch handling.
+- Separately design local-app onboarding for PDFTR's public Web UI; do not convert SIWC into a centrally hosted token-sharing service.
 
-See `../docs/superpowers/specs/2026-11-30-pdftr-chatgpt-siwc-companion-design.md`.
+Design: `../docs/superpowers/specs/2026-12-01-pdftr-mit-siwc-plan-auth-design.md`.

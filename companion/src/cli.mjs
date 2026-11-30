@@ -5,14 +5,14 @@ import { mkdtemp, writeFile, rm, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSecretServiceEncryption, initializeEncryptionKey } from './linuxSecretServiceEncryption.mjs';
-import { createLocalChatGPT } from './siwcRuntime.mjs';
+import { createPythonPlanClient } from './pythonPlanClient.mjs';
 import { createChatCompletionsBridge, createLoopbackServer } from './chatCompletionsBridge.mjs';
 
 const HELP = `PDFTR ChatGPT SIWC Local Companion (no public server or shared OAuth tokens)
 Usage:
   node src/cli.mjs help
-  node src/cli.mjs init-key
+  node src/cli.mjs check-keyring
+  node src/cli.mjs init-key       # legacy alias for check-keyring
   node src/cli.mjs login
   node src/cli.mjs status
   node src/cli.mjs models
@@ -20,15 +20,15 @@ Usage:
   node src/cli.mjs serve --model MODEL_SLUG [--port 18789] [--max-requests 8]
 
 Requires a user-controlled Linux desktop, unlocked Secret Service keyring,
-secret-tool (libsecret-tools), and separately installed official SIWC SDK.
-Set PDFTR_SIWC_SDK_MODULE to the SDK's built dist/index.js absolute path.
-The official SDK is noncommercial-licensed and is NOT bundled with PDFTR.
+secret-tool (libsecret-tools), Python 3.10+, and independent MIT library
+chatgpt-plan-auth==1.0.2. Set PDFTR_PLAN_PYTHON to the venv interpreter if needed.
+No noncommercial OpenAI DevKit module is required or loaded.
 No inference is performed by 'login', 'models', or 'status'.
 `;
 
 export function parseCliArguments(argv) {
   const [command = 'help', ...args] = argv;
-  if (!['help', 'init-key', 'login', 'status', 'models', 'disconnect', 'serve'].includes(command)) {
+  if (!['help', 'init-key', 'check-keyring', 'login', 'status', 'models', 'disconnect', 'serve'].includes(command)) {
     throw new Error('Unknown command: ' + command);
   }
   if (command !== 'serve') {
@@ -75,19 +75,12 @@ function openDefaultBrowser(url) {
 export async function runCli(argv, io = console) {
   const options = parseCliArguments(argv);
   if (options.command === 'help') { io.log(HELP); return; }
-  if (options.command === 'init-key') {
-    const result = await initializeEncryptionKey();
-    io.log(result.initialized
-      ? 'OS Secret Service encryption key created. No OAuth credentials stored yet.'
-      : 'Existing Secret Service encryption key preserved.');
+  const client = createPythonPlanClient();
+  if (options.command === 'init-key' || options.command === 'check-keyring') {
+    await client.checkKeyring();
+    io.log('Linux Secret Service keyring is available; OAuth credentials are not stored in a plaintext file.');
     return;
   }
-  const encryption = createSecretServiceEncryption();
-  const client = await createLocalChatGPT({
-    sdkModulePath: process.env.PDFTR_SIWC_SDK_MODULE,
-    credentialEncryption: encryption,
-    openBrowser: openDefaultBrowser,
-  });
   if (options.command === 'login') {
     const session = await client.signIn();
     io.log('ChatGPT session status: ' + session.status + '; plan-sharing enabled: ' + session.sharing);

@@ -6,3 +6,9 @@
 /credentials.json
 *.tokens.json
 *.token
+
+/.venv/
+
+__pycache__/
+*.pyc
+.pytest_cache/

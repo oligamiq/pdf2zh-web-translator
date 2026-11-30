@@ -95,7 +95,7 @@ function cacheKey({ accountNamespace, model, glossaryVersion, glossaryEntries, g
 }
 
 /**
- * Receives an authorized @siwc/local-style client injected by the user-owned app.
+ * Receives an authorized local SIWC-compatible client injected by the user-owned app.
  * Does not perform OAuth, store tokens, make direct network calls or use PDFTR Worker.
  */
 export async function translateParagraphs({

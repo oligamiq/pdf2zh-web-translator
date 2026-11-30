@@ -1,0 +1,6 @@
+# Independently written, MIT-licensed library. Official OpenAI DevKit NOT used.
+chatgpt-plan-auth==1.0.2
+# Verify OIDC RS256/JWKS ID token before persisting OAuth credentials.
+cryptography==47.0.0
+# Direct public Responses SSE, no SDK auto retries.
+httpx==0.29.0

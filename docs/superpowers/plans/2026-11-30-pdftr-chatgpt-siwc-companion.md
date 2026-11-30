@@ -1,3 +1,5 @@
+> **Historical (2026-11-30):** The former official-DevKit auth adapter is superseded by `2026-12-01-pdftr-mit-siwc-plan-auth-design.md` and `../plans/2026-12-01-pdftr-mit-siwc-plan-auth.md`; do not treat its DevKit guidance as the current implementation.
+
 # PDFTR ChatGPT SIWC Companion Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement tasks step by step; TDD with fresh failing and passing tests.

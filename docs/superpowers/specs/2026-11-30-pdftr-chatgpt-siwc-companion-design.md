@@ -1,3 +1,5 @@
+> **Historical (2026-11-30):** The former official-DevKit auth adapter is superseded by `2026-12-01-pdftr-mit-siwc-plan-auth-design.md` and `../plans/2026-12-01-pdftr-mit-siwc-plan-auth.md`; do not treat its DevKit guidance as the current implementation.
+
 # PDFTR — ChatGPT Plan Translation Companion (isolated design)
 
 **Status:** local CLI/bridge/driver implemented; real one-page BabelDOC PDF end-to-end with synthetic Companion tested. Real SIWC OAuth and live model call not verified; not production-ready.
