@@ -22,12 +22,18 @@
 - [x] Observe GREEN and verify concurrency remains sequential, no retries, cache scoping, placeholder preservation.
 - [x] Commit, push and verify remote branch.
 
-## Task 3 — Real SIWC authentication and PDFTR pipeline (not in this preparation slice)
+## Task 3 — Local integration implemented; account authorization and real PDF acceptance pending
 
-- [ ] Integrate official @siwc/local with actual local browser OAuth and protected credentials.
+- [x] Add independently authored local SDK adapter; separately load official @siwc/local and require OS keyring encryption. No SDK included in repository.
+- [x] Provide interactive `login`, `status`, `models`, `disconnect`, and `serve` CLI commands (synthetic tests only).
+- [ ] Verify actual official @siwc/local local browser OAuth and protected credentials after applicable license and account permission checks.
 - [ ] Run model listing and a single explicitly authorized test inference; measure ChatGPT usage.
-- [ ] Define user-owned local/VM PDF pipeline interface; reject public multiuser token proxy.
-- [ ] Integrate with BabelDOC translation entrypoint; preserve Japanese and math postconditions.
-- [ ] UI/usage limits, disconnect, reauthorization, cache hit telemetry and end-to-end comparison.
+- [x] Define user-owned 127.0.0.1-only HTTP translation proxy and local PDF input driver; reject public multiuser token proxy.
+- [x] Integrate local driver with pinned pdf2zh-next `OpenAICompatible` SettingsModel and existing Japanese quality gate, offline Docker settings validation.
+- [ ] Verify an actual end-to-end BabelDOC PDF translation, visual math fidelity and Japanese WPT terminology; current tests are synthetic only.
+- [x] Implement per-process request/input limits, in-memory cache hit telemetry, safe identity switch and no 429/5xx retry loop at the local protocol boundary.
+- [ ] Build user-facing PDFTR site login UI and account reauthorization flows if legally permitted, persistent per-account cache and completed end-to-end comparison.
 
 **Release gate:** all Task 3 checks plus separate deployment authorization; this branch is not production.
+
+**2026-11-30 evidence:** Node `npm --prefix companion test` 33 PASS, Python local driver 4 PASS, isolated Docker native `SettingsModel` PASS; pinned Python OpenAI SDK streaming and standard completion requests into local synthetic Companion PASS. Official SDK license Noncommercial License v1.0; no SDK code bundled. Xubuntu host lacks `secret-tool`, so live OAuth is intentionally unverified. No deployment.
