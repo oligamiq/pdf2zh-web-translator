@@ -26,6 +26,7 @@ from pdf2zh_next.high_level import SettingsModel
 from native_translation_lifecycle import managed_translation_stream as do_translate_async_stream, native_writer_active, quota_interruptible_stream
 from translated_pdf_input import AlreadyTranslatedPDFError, reject_previously_translated_pdf
 from translation_language_quality import validate_translation_language
+from wpt_terminology import glossary_for_translation
 import math
 from router import handle_router_request, ROUTER_STATES
 from quota_defer import quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
@@ -723,10 +724,16 @@ async def agent_loop():
                                 break
 
                             translate_engine_settings = engine_info["engine_config"]
+                            translation_config = {
+                                "lang_in": lang_in, "lang_out": lang_out, "output": output_dir,
+                            }
+                            glossary = glossary_for_translation(input_path, lang_in, lang_out)
+                            if glossary is not None:
+                                translation_config["glossaries"] = str(glossary)
                             settings = SettingsModel(
-                                translation={"lang_in": lang_in, "lang_out": lang_out, "output": output_dir},
+                                translation=translation_config,
                                 pdf={"watermark_output_mode": watermark_output_mode},
-                                translate_engine_settings=translate_engine_settings
+                                translate_engine_settings=translate_engine_settings,
                             )
 
                             display_name = engine_info.get("display_name") or "Unknown"

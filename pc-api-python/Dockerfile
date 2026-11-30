@@ -13,7 +13,7 @@ RUN git clone --depth 1 --branch v0.7.1 \
     && test "$(git -C babeldoc rev-parse HEAD)" = "$BABELDOC_BASE_COMMIT"
 COPY babeldoc-patches/babeldoc-0.7.1-inline-image-math.patch /tmp/inline-image-math.patch
 RUN printf '%s  %s\n' \
-    d86d98ce868f128231d96c7d2ea334444ed4f04c13b2bb2f2747e969499d125e \
+    0deb3d684f5858932d30764d40b06cca556e82dea77e504bb4a26df1587ff28c \
     /tmp/inline-image-math.patch | sha256sum -c - \
     && cd /build/babeldoc \
     && git apply --check /tmp/inline-image-math.patch \
@@ -35,6 +35,11 @@ COPY vendor_patches/patch_siliconflowfree.py /tmp/patch_siliconflowfree.py
 RUN python /tmp/patch_siliconflowfree.py
 COPY --from=babeldoc-native /build/babeldoc/rust/target/release/lib_rust_il.so \
     /usr/local/lib/python3.11/site-packages/babeldoc/_rust_il.abi3.so
+# Include the BabelDOC Python CMap/subset-font and glossary-precedence fixes.
+COPY --from=babeldoc-native /build/babeldoc/babeldoc/format/pdf/document_il/backend/pdf_creater.py \
+    /usr/local/lib/python3.11/site-packages/babeldoc/format/pdf/document_il/backend/pdf_creater.py
+COPY --from=babeldoc-native /build/babeldoc/babeldoc/format/pdf/translation_config.py \
+    /usr/local/lib/python3.11/site-packages/babeldoc/format/pdf/translation_config.py
 RUN python -c 'from importlib.metadata import version; from babeldoc import _rust_il; assert version("BabelDOC") == "0.7.1"; print("PDFTR patched BabelDOC:",_rust_il.__file__)'
 COPY . .
 ARG GIT_SHA="unknown"

@@ -6,9 +6,13 @@ Do not change mathematical layout, glyphs, or text by guessing a replacement.
 Instead reject that provider attempt and allow the agent's normal fallback.
 """
 import csv
+from collections import Counter
 from pathlib import Path
+import unicodedata
 
 import pymupdf
+
+from wpt_terminology import is_wpt_subject
 
 from japanese_script_guard import detect_chinese_leakage
 
@@ -59,6 +63,40 @@ def validate_translation_language(
             "翻訳結果の言語検証でPDFの読み取りに失敗しました。"
         ) from exc
 
+    # CJK Compatibility Ideographs are not reliable language identifiers,
+    # but newly introduced aliases damage Japanese searching/copying.
+    # Check RAW PDF ToUnicode before NFKC erases the evidence.
+    def compatibility_characters(text: str) -> Counter[str]:
+        return Counter(
+            ch for ch in text
+            if 0xF900 <= ord(ch) <= 0xFAFF or 0x2F800 <= ord(ch) <= 0x2FA1F
+        )
+
+    before = compatibility_characters(original)
+    after = compatibility_characters(translated)
+    if any(count > before.get(ch, 0) for ch, count in after.items()):
+        raise TranslationLanguageMismatch(
+            "日本語の翻訳PDFに新しいCJK互換漢字が含まれています。"
+            "PDFフォントの文字マップを修正してから公開してください。"
+        )
+
+    technical_domain = is_wpt_subject(original)
+    # These are unambiguous incorrect technical translations from the
+    # observed 14-page public test, not a blanket replacement policy.
+    def wrong_science_word(text: str, source: str) -> bool:
+        term = source.casefold()
+        value = unicodedata.normalize("NFKC", text)
+        return (
+            ("admittance" in term and "導入率" in value)
+            or ("conjugate-image" in term and "共役画像" in value)
+        )
+
+    if technical_domain and wrong_science_word(translated, original):
+        raise TranslationLanguageMismatch(
+            "科学技術用語が誤訳されています。"
+            "「アドミタンス」などの専門用語を修正してから公開してください。"
+        )
+
     if _has_language_contamination(translated, original):
         raise TranslationLanguageMismatch(
             "日本語指定の翻訳結果に簡体字中国語が混入しています。"
@@ -78,6 +116,13 @@ def validate_translation_language(
                         "翻訳後の専門用語集を検証できません。"
                     )
                 for row in rows:
+                    if technical_domain and wrong_science_word(
+                        row.get("target") or "", row.get("source") or ""
+                    ):
+                        raise TranslationLanguageMismatch(
+                            "専門用語集に誤訳があります。"
+                            "「アドミタンス」などの専門用語を修正してから公開してください。"
+                        )
                     if _has_language_contamination(
                         row.get("target") or "", row.get("source") or ""
                     ):

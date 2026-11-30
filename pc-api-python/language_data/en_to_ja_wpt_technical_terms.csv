@@ -1,0 +1,22 @@
+source,target,tgt_lng
+admittance,アドミタンス,ja
+admittance matrix,アドミタンス行列,ja
+source admittance,電源側アドミタンス,ja
+load admittance,負荷アドミタンス,ja
+input admittance,入力アドミタンス,ja
+output admittance,出力アドミタンス,ja
+conductance,コンダクタンス,ja
+mutual conductance,相互コンダクタンス,ja
+susceptance,サセプタンス,ja
+mutual susceptance,相互サセプタンス,ja
+capacitive power transfer,容量結合型電力伝送,ja
+inductive power transfer,誘導結合型電力伝送,ja
+capacitive coupling,容量結合,ja
+conjugate matching,共役整合,ja
+conjugate-image solution,共役影像整合解,ja
+conjugate-image,共役影像整合,ja
+coupling coefficient,結合係数,ja
+mutual capacitance,相互静電容量,ja
+maximum efficiency,最大効率,ja
+power transfer efficiency,電力伝送効率,ja
+maximum power transfer,最大電力伝送,ja

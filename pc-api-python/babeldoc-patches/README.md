@@ -276,3 +276,40 @@ and exclusion tests stay in place. This is source commit
 `280248c68ba0215958885f4fc89857c244f85660`.
 Full native page3 reflow with normal cleanup ON must pass before release;
 passing pure geometry tests is insufficient evidence.
+
+### 2026-12-01: public 14-page English-to-Japanese CPT regression
+
+Actual public job 5760635a-d5b6-4032-87a8-5c112b14be6a on 14-page
+English CPT paper revealed two inline radical overbars left behind on
+page 12, 380 CJK compatibility ideographs in copied Japanese text, and
+incorrect automatically extracted electrical-engineering terminology.
+
+The native BabelDOC patch now binds zero-height stroked overbars to
+their one-character sqrt PdfFormula based on original bottom-up geometry.
+Matching is limited to a narrowly adjacent horizontal line starting
+at the root glyph's right edge, width<=90pt and height<=0.8pt.
+The page-12 native stage-capture experiment moved BOTH overbars and
+left two unrelated page-level vectors in place. This closes a case
+missed by the earlier image-PdfForm-only rule.
+The BabelDOC Python subset-font mapping fix strips the six-letter
+prefix from a PDF embedded font before matching the canonical font
+name. Its existing ToUnicode canonicalization removes compatibility
+aliases while preserving identical raster pixels. Actual 14-page
+translated PDF had 380 compatibility ideographs; patched mapping
+removed all 380 with identical rendered page1 bytes.
+Auto glossary extraction previously hid user supplied reviewed terms
+when automatic extraction was enabled. Native Rust and Python now
+retain reviewed terms first and filter conflicting auto terms from
+the prompt and from the exported automatic glossary. PDFTR injects
+a curated English-Japanese WPT glossary only for recognized English
+WPT input papers. Output publication checks raw compat glyphs before
+NFKC and known unmistakably wrong domain translations.
+No changes to the already-produced user job files or production.
+
+Evidence:
+- native source commit 86ded5bdde9c3405f102231b066a698742cd2c96
+- QA files /mnt/hdd/pdftr-ja-quality-qa-20261129/real-14page-stage-20261130/
+- real job original/results preserved in /mnt/hdd/pdf2zh-web/data/
+- Rust 12/12 geometry and 1/1 glossary integrated tests passed
+- full product suite 88/88 passed with candidate source overlays
+- require built-image and real-model revalidation before production.
