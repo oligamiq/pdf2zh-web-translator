@@ -1,0 +1,8 @@
+# Keep future SIWC local authentication and runtime state out of Git.
+/.runtime/
+/.siwc/
+/chatgpt-auth.json
+/chatgpt-host.json
+/credentials.json
+*.tokens.json
+*.token
