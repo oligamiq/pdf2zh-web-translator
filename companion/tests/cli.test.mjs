@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { parseCliArguments, createProxySecretFile } from '../src/cli.mjs';
+import { parseCliArguments, createProxySecretFile, runCli } from '../src/cli.mjs';
 
 test('help and status are distinct; serving requires explicit model choice', () => {
   assert.deepEqual(parseCliArguments(['help']), { command: 'help' });
@@ -40,4 +40,21 @@ test('help prints documentation without importing SDK or reading keyring', () =>
   assert.match(output.stdout, /init-key/);
   assert.match(output.stdout, /serve --model/);
   assert.doesNotMatch(output.stdout, /Bearer|access_token|refresh_token/);
+});
+
+
+test('connected account without plan-sharing scope gets a clear non-inference message', async () => {
+  let modelsQueried = false;
+  const client = {
+    getSession: async () => ({ status:'connected', sharing:false, profileLabel:null }),
+    listModels: async () => { modelsQueried = true; return []; },
+  };
+  const logs = [];
+  const io = { log: value => logs.push(value) };
+  await runCli(['status'], io, {clientFactory: () => client});
+  assert.match(logs.join(''), /"status": "connected"/);
+  assert.match(logs.join(''), /"sharing": false/);
+  await assert.rejects(runCli(['models'], io, {clientFactory: () => client}),
+    /connected.+not (authorized|granted|eligible|enabled)|permission.+unavailable/i);
+  assert.equal(modelsQueried, false);
 });

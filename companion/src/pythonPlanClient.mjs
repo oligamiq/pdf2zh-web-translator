@@ -36,6 +36,7 @@ export function createPythonPlanClient({
       return reject(codedError('python_worker_unavailable'));
     }
     let settled = false, out = '', terminated = false;
+    let forceKillTimer = null;
     const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
@@ -47,8 +48,15 @@ export function createPythonPlanClient({
       if (error) reject(error); else resolve(value);
     };
     const abort = () => {
+      if (terminated || settled) return;
       terminated = true;
+      // SIGTERM normally interrupts the HTTP transport. If a helper ignores
+      // SIGTERM, still prevent unbounded background model usage.
       child.kill('SIGTERM');
+      forceKillTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, 450);
+      forceKillTimer.unref();
       finish(codedError('request_aborted'));
     };
     const timer = setTimeout(() => {
@@ -69,6 +77,7 @@ export function createPythonPlanClient({
     // Provider errors, OAuth codes and environment paths must not appear in user logs.
     child.stderr?.resume();
     child.on('close', code => {
+      if (forceKillTimer) clearTimeout(forceKillTimer);
       if (settled || terminated) return;
       let result;
       try { result = JSON.parse(out.trim()); }

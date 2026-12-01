@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPythonPlanClient } from '../src/pythonPlanClient.mjs';
@@ -91,4 +92,40 @@ test('Free or other account without sharing entitlement fails closed before Pyth
   const bridge=createChatCompletionsBridge({client:createPythonPlanClient({python:'python3',workerPath:worker.path}),model:'allowed-model'});
   await assert.rejects(bridge.complete({model:'pdftr-siwc',messages:[{role:'user',content:'paper'}]}), e => e.code==='sharing_not_enabled');
   assert.equal(bridge.stats().requestsMade,0);
+});
+
+
+test('cancelled inference force-kills a Python child which ignores SIGTERM', async t => {
+  const worker = await makeFakeWorker(`import json,sys,signal,time
+signal.signal(signal.SIGTERM,signal.SIG_IGN)
+json.load(sys.stdin)
+open('__READY_PATH__','w').write('ready')
+time.sleep(30)
+print(json.dumps({'ok':True,'value':{'text':'should never finish'}}))`);
+  const readyPath = join(worker.dir, 'ready');
+  const code = await (await import('node:fs/promises')).readFile(worker.path, 'utf8');
+  await writeFile(worker.path, code.replace('__READY_PATH__', readyPath), 'utf8');
+  let pid = null;
+  function alive() { if (!pid) return false; try { process.kill(pid, 0); return true; } catch { return false; } }
+  t.after(async () => { if (alive()) process.kill(pid, 'SIGKILL'); await rm(worker.dir, { recursive:true, force:true }); });
+  const controller = new AbortController();
+  const client = createPythonPlanClient({ python:'python3', workerPath: worker.path,
+    start:(...args) => { const child=spawn(...args); pid=child.pid; return child; },
+  });
+  const run = client.streamResponse({model:'allowed-model',input:[{role:'user',content:'x'}],instructions:'',signal:controller.signal});
+  let ready = false;
+  for (let i=0; i<100; i++) {
+    try { await access(readyPath); ready = true; break; } catch { /* waiting for python */ }
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
+  assert.equal(ready, true, 'Python child did not become ready');
+  assert.equal(alive(), true);
+  controller.abort();
+  await assert.rejects(run, e => e.code === 'request_aborted');
+  let terminated=false;
+  for (let i=0; i<60; i++) {
+    if (!alive()) { terminated=true; break; }
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  assert.equal(terminated,true,'Cancelled worker remained alive and could continue consuming plan quota');
 });

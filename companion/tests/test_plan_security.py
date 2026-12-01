@@ -117,6 +117,23 @@ class SecurityTests(unittest.TestCase):
                 store.save({'access_token':'private-123','refresh_token':'private-456'})
             self.assertEqual(list(Path(root).iterdir()),[])
 
+    def test_secret_tool_can_be_selected_from_user_scoped_environment(self):
+        from unittest.mock import patch
+        with patch.dict('os.environ',{'PDFTR_SECRET_TOOL':'/opt/user-local/bin/secret-tool'}):
+            self.assertEqual(KeyringCredentials().command,'/opt/user-local/bin/secret-tool')
+
+    def test_keyring_lookup_error_does_not_masquerade_as_missing_credentials(self):
+        class Result:
+            returncode=1
+            stdout=''
+            stderr='Unable to connect to Secret Service'
+        def unavailable(*args,**kwargs): return Result()
+        store=KeyringCredentials(command='secret-tool',run=unavailable)
+        with self.assertRaises(PlanStoreError):
+            store.load()
+        with self.assertRaises(PlanStoreError):
+            store.check()
+
     def test_keyring_storage_roundtrip_through_mocked_secret_tool(self):
         memory=[]
         class Result:

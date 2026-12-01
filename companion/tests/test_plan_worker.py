@@ -6,7 +6,7 @@ import sys
 import unittest
 from unittest.mock import AsyncMock
 sys.path.insert(0,str(Path(__file__).parents[1]/'python'))
-from plan_worker import consume_response_stream, parse_authorization_callback, validate_request_body, PlanWorkerError
+from plan_worker import consume_response_stream, parse_authorization_callback, validate_request_body, PlanWorkerError, _read_callback, _wait_for_callback
 
 
 class PlanWorkerTests(unittest.TestCase):
@@ -40,6 +40,27 @@ class PlanWorkerTests(unittest.TestCase):
         for extra in ['tools','temperature','background','previous_response_id','model_override']:
             with self.assertRaises(PlanWorkerError):
                 validate_request_body({'model':'test-model','input':[{'role':'user','content':'x'}],extra:[]})
+
+    def test_oauth_callback_ignores_unrelated_requests_and_invalid_state(self):
+        import concurrent.futures
+        import httpx
+        server,result=_read_callback(expected_state='good-state',port=0,timeout=0.4)
+        try:
+            port=server.server_address[1]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                pending=executor.submit(_wait_for_callback,server,result,timeout=4)
+                with httpx.Client(trust_env=False,timeout=2) as client:
+                    origin=f'http://127.0.0.1:{port}'
+                    self.assertEqual(client.get(origin+'/favicon.ico').status_code,404)
+                    self.assertEqual(client.get(origin+'/auth/callback?code=wrong&state=bad-state').status_code,404)
+                    self.assertIsNone(result['path'])
+                    # A legitimate OAuth callback must still be accepted after noise.
+                    genuine='/auth/callback?code=valid-code&state=good-state&client_id=oaiapp_abc'
+                    self.assertEqual(client.get(origin+genuine).status_code,200)
+                    self.assertEqual(pending.result(timeout=4),genuine)
+                    self.assertEqual(result['path'],genuine)
+        finally:
+            server.server_close()
 
     def test_callback_bind_state_and_issued_client_id(self):
         result=parse_authorization_callback('/auth/callback?code=ok&state=original&client_id=oaiapp_abc',

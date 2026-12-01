@@ -31,6 +31,18 @@
 
 ## Current evidence / limitations
 
-Independent client package `chatgpt-plan-auth==1.0.2` MIT SHA 83505ca, cryptography RSA/JWKS, owner-only Secret Service, per-host lock, verified signer token rotation, and account-scoped catalog were implemented with RED/GREEN tests. Current offline tests: Node 39 passed; Python 24 passed (before native acceptance); actual pinned one-page PDF trial through fake Python MIT-worker adapter in progress. `secret-tool` is still unavailable on host; real user OAuth/ChatGPT Free entitlement/AI quota untested. No Cloudflare deployment.
+Independent client package `chatgpt-plan-auth==1.0.2` MIT SHA 83505ca, cryptography RSA/JWKS, owner-only Secret Service, per-host lock, verified signer token rotation, and account-scoped catalog were implemented with RED/GREEN tests. Current offline tests: Node 39 passed; Python 24 passed (before native acceptance); actual pinned one-page PDF trial through fake Python MIT-worker adapter in progress. `secret-tool` is not installed system-wide; a user-scoped binary successfully accessed live GNOME Keyring, and opt-in synthetic credential write/read/delete passed. Real OAuth, ChatGPT Free entitlement and quota remain untested. No Cloudflare deployment.
 
 **2026-12-01 native final acceptance (synthetic):** Pinned Docker BabelDOC PDFTR real one-page run -> Node HTTP bridge -> Python subprocess -> synthetic model, 52 events, 7 HTTP successes, 6 unique fake Python model calls, 1 cache hit, 12,883 chars; math vector overbar geometry 33 source and 33 output drawings, PASS. This is not a live OAuth or ChatGPT inference test. Full tests/commit/push follow.
+
+## 2026-12-01 continued local acceptance and security hardening
+
+- [x] Confirm live OIDC discovery `issuer`, `jwks_uri`, and RSA signing algorithms (4 observed RS256 keys) without credentials.
+- [x] Extract trusted Ubuntu `libsecret-tools` only into Git-ignored user-scoped runtime; no root package change; `check-keyring`/`status` PASS against live GNOME Keyring.
+- [x] Test actual OS Secret Service credential storage/read/delete via synthetic per-run attributes; cleanup readback PASS; no OAuth tokens touched.
+- [x] RED/GREEN loopback OAuth callback resistance to favicon and wrong-state first requests: real localhost server accepts subsequent expected-state callback.
+- [x] RED/GREEN keyring configurable local `PDFTR_SECRET_TOOL` and fail-closed lookup error handling.
+- [x] RED/GREEN Node cancellation force-kills Python child which deliberately ignores SIGTERM, preventing leaked inference processes.
+- [x] RED/GREEN CLI differentiates signed-in-but-not-granted plan-sharing status from not signed in; never queries models without sharing permission.
+- [ ] Re-run complete tests, preserve original checkout, commit/push only feature branch, verify remote HEAD and Drive checkpoint.
+- [ ] Actual browser-mediated OAuth sign-in and Free entitlement remain **UNVERIFIED**; cannot substitute synthetic acceptance.

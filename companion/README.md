@@ -20,7 +20,7 @@ Do not expose this Companion as a shared/multitenant HTTP proxy, forward its bea
 
 ## Local-only setup (Linux)
 
-Requirements: Node 22+, Python 3.10+, an unlocked Linux Secret Service keyring (`gnome-keyring` or equivalent), `secret-tool` from `libsecret-tools`, and a user-controlled graphical browser. On Debian/Ubuntu, `libsecret-tools` provides the command; the current Xubuntu test host **does not have it installed**. No account sign-in was attempted in automated tests.
+Requirements: Node 22+, Python 3.10+, an unlocked Linux Secret Service keyring (`gnome-keyring` or equivalent), `secret-tool` from `libsecret-tools`, and a user-controlled graphical browser. On Debian/Ubuntu, `libsecret-tools` provides the command; the Xubuntu test host has **no system installation**, but a user-scoped copy extracted under the Git-ignored `companion/.runtime/tools/` was tested against the running GNOME Keyring. No account sign-in was attempted in automated tests.
 
 ```sh
 # From the PDFTR original repository feature branch root:
@@ -35,7 +35,7 @@ node companion/src/cli.mjs models         # Real model slugs; no speculative def
 node companion/src/cli.mjs serve --model MODEL_FROM_LIST --port 18789 --max-requests 8
 ```
 
-`PDFTR_PLAN_PYTHON` can override the venv Python interpreter if needed. The former `init-key` CLI command remains an alias of `check-keyring`, but **does not create or rotate an encryption key**; credentials are stored natively by Secret Service. `login` is the only command that starts the system browser and asks for plan-sharing consent. If an account is Free and does not grant that permission, normal local PDFTR provider fallbacks remain separate and explicitly labeled; the Companion must not silently switch to paid OpenAI API billing.
+`PDFTR_PLAN_PYTHON` can override the venv Python interpreter if needed. `PDFTR_SECRET_TOOL` may point to an absolute user-owned `secret-tool` binary if the system package is absent (for example, the Git-ignored local development copy); no system-wide package installation is required. The former `init-key` CLI command remains an alias of `check-keyring`, but **does not create or rotate an encryption key**; credentials are stored natively by Secret Service. `login` is the only command that starts the system browser and asks for plan-sharing consent. If an account is Free and does not grant that permission, normal local PDFTR provider fallbacks remain separate and explicitly labeled; the Companion must not silently switch to paid OpenAI API billing.
 
 The server prints the path to an ephemeral **owner-only (0600) proxy API secret file**, not the secret itself. Use it only with the local PDF driver:
 
@@ -71,9 +71,23 @@ A fresh real-pdf integration ran the pinned `pdftr-pc-api:ja-unicode-7284846-can
 
 This validates **transport and typesetting with mock inference only**, not actual `chatgpt-plan-auth` authentication/Free account entitlements or real Japanese specialist terminology. The separate Python tests exercise the actual MIT package's OAuth/Models/Responses code with mocked HTTP/JWKS, including one non-retried limit error and a signed-versus-forged JWT.
 
+## December 1 local-keyring and lifecycle safety acceptance
+
+The live Xubuntu GNOME Secret Service was reached using a **user-scoped Ubuntu `libsecret-tools` binary** extracted into the untracked `companion/.runtime/tools/` directory (no sudo, no host package installation). Both `node companion/src/cli.mjs check-keyring` and `status` passed with `PDFTR_SECRET_TOOL=/absolute/path/to/secret-tool` and `PDFTR_PLAN_PYTHON=.../.venv/bin/python`; status showed `disconnected` and `sharing=false`. The actual OS keyring successfully **stored, read back, and removed** a unique **synthetic non-OAuth** test record through the real `KeyringCredentials` code; the test then verified the entry was absent. **No real ChatGPT credentials or inference were used.** The official public OIDC discovery URI and signing JWKS endpoint were also confirmed reachable; the observed key set had four RS256/RSA signing keys at the time of testing. This confirms metadata availability, not successful real OAuth.
+
+Optional test, which writes only a disposable per-run synthetic keyring item (and cleans it):
+
+```sh
+PDFTR_SECRET_TOOL=/absolute/path/to/secret-tool \
+PDFTR_REAL_KEYRING_SMOKE=1 companion/.venv/bin/python -m unittest discover \
+  -s companion/tests -p test_plan_keyring_integration.py -v
+```
+
+Extra callback regression: the OAuth loopback server now rejects unrelated `/favicon.ico` requests and wrong `state` values **without consuming the one authorization attempt**. Extra cancellation regression: a Python inference child which ignores `SIGTERM` is force-killed after a bounded grace period instead of remaining alive after its HTTP caller disconnects. Account UX now distinguishes authenticated accounts that **lack plan-sharing consent** from accounts that still need to sign in. These were observed RED then GREEN under synthetic/local tests. Inference model catalogs and real Free entitlement remain unverified.
+
 ## Pending acceptance
 
-- Install/configure/unlock the real OS keyring on a user-controlled machine and explicitly sign in through an authorized account. Validate the browser callback, issued OAuth client, refresh and cancellation in a real environment.
+- The keyring reached on Xubuntu with a user-scoped binary and synthetic credentials. **Still required:** explicitly sign in through an authorized account, validating the browser callback, issued client and refresh with real consent. Validate the browser callback, issued OAuth client, refresh and cancellation in a real environment.
 - Test a real **ChatGPT Free** account: OAuth scope grant, `listModels()` catalog, one explicitly authorized and capped Responses request, and whether a plan quota actually gets spent. An OSS client being installable does not automatically make Free inference available.
 - Measure real output quality, Japanese WPT vocabulary, 14-page mathematical radical/vector fidelity, remaining quota, per-document budgets and account-switch handling.
 - Separately design local-app onboarding for PDFTR's public Web UI; do not convert SIWC into a centrally hosted token-sharing service.

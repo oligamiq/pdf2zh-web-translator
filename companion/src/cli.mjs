@@ -72,10 +72,10 @@ function openDefaultBrowser(url) {
   });
 }
 
-export async function runCli(argv, io = console) {
+export async function runCli(argv, io = console, { clientFactory = createPythonPlanClient } = {}) {
   const options = parseCliArguments(argv);
   if (options.command === 'help') { io.log(HELP); return; }
-  const client = createPythonPlanClient();
+  const client = clientFactory();
   if (options.command === 'init-key' || options.command === 'check-keyring') {
     await client.checkKeyring();
     io.log('Linux Secret Service keyring is available; OAuth credentials are not stored in a plaintext file.');
@@ -97,8 +97,11 @@ export async function runCli(argv, io = console) {
       profileLabel: session.profileLabel || null }, null, 2));
     return;
   }
-  if (session.status !== 'connected' || session.sharing !== true) {
-    throw new Error('Connect ChatGPT and enable plan sharing before listing models or serving.');
+  if (session.status !== 'connected') {
+    throw new Error('Sign in with ChatGPT before listing models or serving.');
+  }
+  if (session.sharing !== true) {
+    throw new Error('ChatGPT account connected but not granted plan-sharing permission; inference is unavailable.');
   }
   if (options.command === 'models') {
     const models = await client.listModels();

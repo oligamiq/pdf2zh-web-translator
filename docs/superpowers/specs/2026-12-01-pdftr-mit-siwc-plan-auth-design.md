@@ -10,4 +10,10 @@
 
 **Acceptance gates:** Signed-vs-forged OAuth tokens, callback state/nonce/issued-client ID, profile continuity, safe refresh token rotation, local keyring persistence, owner-only host/lock modes, no auto-retry, scoped model selection, no-sharing Free rejection, HTTP/Node/Python integration and prior local PDFTR native quality gate. These may pass with synthetic/local mock transports; they do NOT prove ChatGPT Free plan inference entitlement or actual PDF translation quality with the real model.
 
-**Remaining:** Keyring binary is missing on the test host, real user sign-in is not authorized/performed, Free plan model catalog and inference unused, no production/browser UI changes. Commercially hosted SIWC requires separate applicable provider permissions. No DevKit source bundled.
+**Remaining:** No system keyring binary was installed, but a Git-ignored user-scoped copy and actual GNOME Keyring read/write/delete synthetic test passed. Real user sign-in was not authorized/performed; Free plan model catalog and inference remain unused, no production/browser UI changes. Commercially hosted SIWC requires separate applicable provider permissions. No DevKit source bundled.
+
+## Local hardening and verified metadata (continued 2026-12-01)
+
+OIDC discovery at `https://auth.openai.com/.well-known/openid-configuration` returned the configured issuer, official JWKS URI and token/authorization/revocation endpoints. `https://auth.openai.com/.well-known/jwks.json` returned four RS256/RSA keys during read-only inspection. No user identity obtained from this probe.
+
+OAuth callback noise must not consume the active login attempt; ignore unrelated requests and wrong CSRF states until receiving a request with the correct state and code/error, or timeout. Node cancellation must not leave a Python process alive after ignoring SIGTERM: after a short grace period send SIGKILL. OS Secret Service lookup errors must be distinguishable from no matching credentials (fail closed), and user-scoped `PDFTR_SECRET_TOOL` must be supported to avoid sudo/global host mutation. A Free account that logs in without the sharing scope must receive a precise no-sharing status; do not advertise model inference as enabled. The actual OS keyring write/read/delete was validated with disposable synthetic data only.

@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import secrets
 import subprocess
+import time
 import sys
 from urllib.parse import parse_qs, urlsplit
 
@@ -212,25 +213,49 @@ async def _infer(store, client, payload):
         return {'text':await consume_response_stream(res.aiter_lines())}
 
 
-def _read_callback(expected_path='/auth/callback', *, timeout=180):
-    """Bind a real IPv4 loopback listener before opening the system browser."""
+def _read_callback(*, expected_state: str, expected_path='/auth/callback', port=1455, timeout=180):
+    """Listen on IPv4 loopback and ignore requests without the current OAuth state."""
     result={'path':None}
     class CallbackHandler(BaseHTTPRequestHandler):
         def do_GET(self):
+            accepted=False
             if result['path'] is None:
-                result['path']=self.path
-            body=b'You may return to the PDFTR Companion terminal.'
-            self.send_response(200 if self.path.startswith(expected_path+'?') else 404)
+                try:
+                    url=urlsplit(self.path)
+                    if url.path==expected_path and not url.netloc and not url.fragment:
+                        params=parse_qs(url.query,keep_blank_values=True,strict_parsing=True)
+                        if (all(len(v)==1 for v in params.values()) and
+                            secrets.compare_digest(params.get('state',[''])[0],expected_state) and
+                            ('code' in params or 'error' in params)):
+                            result['path']=self.path
+                            accepted=True
+                except ValueError:
+                    pass
+            body=(b'OAuth callback received; return to the PDFTR Companion.' if accepted else
+                  b'This request is not the active PDFTR OAuth callback.')
+            self.send_response(200 if accepted else 404)
             self.send_header('Content-Type','text/plain; charset=utf-8')
             self.send_header('Cache-Control','no-store')
             self.end_headers()
             self.wfile.write(body)
         def log_message(self, *_):
-            # OAuth callback URL includes an authorization code; NEVER log it.
+            # OAuth callback URLs include authorization codes: never log paths.
             pass
-    server=HTTPServer(('127.0.0.1',1455),CallbackHandler)
-    server.timeout=timeout
+    server=HTTPServer(('127.0.0.1',port),CallbackHandler)
+    server.timeout=min(1,timeout)
     return server,result
+
+
+def _wait_for_callback(server, result, *, timeout=180):
+    """Never let favicon, speculative browser requests or wrong-state URLs consume OAuth."""
+    deadline=time.monotonic()+timeout
+    while result['path'] is None:
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            break
+        server.timeout=min(0.5,remaining)
+        server.handle_request()
+    return result['path']
 
 
 async def _login(store, client, host_store):
@@ -245,7 +270,7 @@ async def _login(store, client, host_store):
     )
     if request.redirect_uri != 'http://127.0.0.1:1455/auth/callback':
         raise PlanWorkerError('unsupported_oauth_redirect')
-    server,result=_read_callback()
+    server,result=_read_callback(expected_state=request.state)
     try:
         browser=subprocess.Popen(['xdg-open',request.url],stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
@@ -253,7 +278,7 @@ async def _login(store, client, host_store):
         # Open browser explicitly: ONLY invoked by the user-initiated `login` CLI.
         if browser.wait(timeout=8) not in (0,):
             raise PlanWorkerError('browser_open_failed')
-        await asyncio.to_thread(server.handle_request)
+        await asyncio.to_thread(_wait_for_callback,server,result,timeout=180)
     finally:
         server.server_close()
     if result['path'] is None:
