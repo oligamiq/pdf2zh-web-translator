@@ -110,10 +110,42 @@ test('public receipt delete also tombstones before storage cleanup and allows pe
  sqlite.close();
 });
 
+test('quota deferral accepts the original claim token after progress updates the heartbeat', async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB();
+ sqlite.exec('ALTER TABLE jobs ADD COLUMN log_tail TEXT; ALTER TABLE jobs ADD COLUMN execution_metadata TEXT; ALTER TABLE jobs ADD COLUMN active_provider_name TEXT;');
+ const env={DB:db,AGENT_TOKEN:'agent-secret',CORS_ORIGIN:'https://pdftr.pages.dev'};
+ sqlite.prepare("INSERT INTO jobs(id,status,original_filename,owner_type,progress_percent) VALUES('lease_heartbeat','queued','example.pdf','firebase',0)").run();
+ const claim=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'test-agent'}),env,{});
+ assert.equal(claim.status,200,await claim.clone().text());
+ const job=(await claim.json()).job;
+ assert.equal(job.id,'lease_heartbeat');
+ const originalToken=job.claimed_at;
+ await new Promise(resolve=>setTimeout(resolve,20));
+ const heartbeat=await worker.fetch(req('/agent/jobs/lease_heartbeat/progress','agent-secret',{
+   status:'running',progress_percent:60,progress_phase:'processing'
+ }),env,{});
+ assert.equal(heartbeat.status,200,await heartbeat.clone().text());
+ const before=sqlite.prepare("SELECT claimed_at,started_at,status FROM jobs WHERE id='lease_heartbeat'").get();
+ assert.equal(before.status,'running');
+ assert.equal(before.started_at,originalToken,'claim timestamp is a stable lease identity');
+ assert.notEqual(before.claimed_at,originalToken,'progress must advance the heartbeat timestamp');
+ const response=await worker.fetch(req('/agent/jobs/lease_heartbeat/defer','agent-secret',{
+   reason:'quota_exhausted',retry_after_seconds:60,worker_id:'test-agent',claimed_at:originalToken
+ }),env,{});
+ assert.equal(response.status,200,await response.clone().text());
+ const after=sqlite.prepare("SELECT status,progress_percent,progress_phase,defer_count FROM jobs WHERE id='lease_heartbeat'").get();
+ assert.equal(after.status,'queued');
+ assert.equal(after.progress_phase,'waiting_quota');
+ assert.equal(after.progress_percent,60);
+ assert.equal(after.defer_count,1);
+ sqlite.close();
+});
+
 test('quota exhaustion persists a deferred job that is unclaimable until its deadline', async()=>{
  const worker = await makeWorker(),{db,sqlite}=createDB();
  const env={DB:db, AGENT_TOKEN:'agent-secret', CORS_ORIGIN:'https://pdftr.pages.dev'};
  sqlite.prepare("INSERT INTO jobs(id,status,original_filename,owner_type,progress_percent,progress_phase,worker_id,claimed_at) VALUES('job_a','running','example.pdf','firebase',67,'processing','test-agent',datetime('now'))").run();
+ sqlite.prepare("UPDATE jobs SET started_at=claimed_at WHERE id='job_a'").run();
  const claimedAt = sqlite.prepare("SELECT claimed_at FROM jobs WHERE id='job_a'").get().claimed_at;
  const identity={worker_id:'test-agent',claimed_at:claimedAt};
  const url='/agent/jobs/job_a/defer';
@@ -173,6 +205,7 @@ test('public guest job cannot be deferred beyond its 24-hour receipt expiry', as
  const worker=await makeWorker(),{db,sqlite}=createDB();
  const env={DB:db,AGENT_TOKEN:'agent-secret',CORS_ORIGIN:'https://pdftr.pages.dev'};
  sqlite.prepare("INSERT INTO jobs(id,status,original_filename,owner_type,public_expires_at,worker_id,claimed_at,progress_percent) VALUES('near_expiry','running','synthetic.pdf','public',datetime('now','+5 minutes'),'test-agent',datetime('now'),43)").run();
+ sqlite.prepare("UPDATE jobs SET started_at=claimed_at WHERE id='near_expiry'").run();
  const lease=sqlite.prepare("SELECT claimed_at FROM jobs WHERE id='near_expiry'").get().claimed_at;
  const r=await worker.fetch(req('/agent/jobs/near_expiry/defer','agent-secret',{
    reason:'quota_exhausted',retry_after_seconds:900,worker_id:'test-agent',claimed_at:lease
