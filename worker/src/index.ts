@@ -1989,7 +1989,9 @@ app.post('/agent/jobs/:id/defer', async (c) => {
            progress_phase='waiting_quota',
            progress_message='Waiting for free API quota reset', error_message=NULL
      WHERE id=? AND status='running' AND deleted_at IS NULL
-       AND worker_id=? AND claimed_at=?
+       -- The client sends the original claim timestamp; claimed_at is
+       -- refreshed on each progress heartbeat while started_at is stable.
+       AND worker_id=? AND started_at=?
        AND defer_count < 24
        -- Guest receipts expire after 24h: never promise to resume a job
        -- at a deadline when it will no longer be retrievable.
