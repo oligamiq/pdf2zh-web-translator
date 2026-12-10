@@ -1,0 +1,3 @@
+services:
+  pc-api:
+    image: pdftr-pc-api:gateway503-origin-20261210-candidate
