@@ -52,7 +52,7 @@ jobs:
         env:
           PROD_SMOKE_TOKEN: ${{ secrets.PROD_SMOKE_TOKEN }}
           PROD_WORKER_URL: https://pdftr.oligami.workers.dev
-          EXPECTED_GIT_SHA: ${{ inputs.expected_git_sha || github.sha }}
+          EXPECTED_GIT_SHA: ${{ inputs.expected_git_sha }}
         run: |
           set +e
 
@@ -66,7 +66,7 @@ jobs:
 
           failure_code="$(
             grep -Eo \
-              '\[(missing_smoke_token|backend_health_failed|d1_timeout|smoke_job_create_failed|job_timeout|pdf_parse_no_paragraphs|babeldoc_parse_failed|pdf2zh_siliconflowfree_failed|job_failed|route_assert_failed|quota_assert_failed|pdf_download_failed|cleanup_assert_failed|unknown)\]' \
+              '\[(missing_smoke_token|backend_health_failed|d1_timeout|smoke_job_create_failed|job_timeout|gemini_provider_deferred|gemini_quota_deferred|pdf_parse_no_paragraphs|babeldoc_parse_failed|pdf2zh_siliconflowfree_failed|job_failed|route_assert_failed|quota_assert_failed|pdf_download_failed|cleanup_assert_failed|unknown)\]' \
               /tmp/prod-smoke.raw.log |
               tail -n 1 |
               tr -d '[]' ||
@@ -81,7 +81,8 @@ jobs:
 
           {
             echo "Production smoke result: $result"
-            echo "Git SHA: $EXPECTED_GIT_SHA"
+            echo "Backend SHA check: ${EXPECTED_GIT_SHA:-not-pinned}"
+            echo "Workflow revision: ${{ github.sha }}"
 
             if [ -n "$failure_code" ]; then
               echo "Failure code: $failure_code"

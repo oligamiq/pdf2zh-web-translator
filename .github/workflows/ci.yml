@@ -19,6 +19,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Agent unit tests stub the heavyweight pdf2zh-next translation engine,
+      # but import its real FastAPI/router and encrypted-cache control plane.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python agent test dependencies
+        run: python3 -m pip install --disable-pip-version-check fastapi httpx aiofiles 'cryptography>=43,<47'
+
       - name: Check Python Syntax
         run: python3 -m compileall pc-api-python
 
@@ -45,6 +54,9 @@ jobs:
           VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID }}
           VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
           VITE_FIREBASE_MEASUREMENT_ID: ${{ vars.VITE_FIREBASE_MEASUREMENT_ID }}
+
+      - name: Prepare isolated agent test storage
+        run: sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /data
 
       - name: Unit tests and type checks
         run: npm test
