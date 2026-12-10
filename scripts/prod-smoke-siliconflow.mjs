@@ -12,7 +12,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import {assertGeminiJob,assertWeeklyBudget,assertTranslatedPdf,expectedModel,expectedWeeklyLimit} from './prod-smoke-gemini-contract.mjs';
+import {assertGeminiJob,assertGeminiDeferredJob,assertWeeklyBudget,assertTranslatedPdf,expectedModel,expectedWeeklyLimit} from './prod-smoke-gemini-contract.mjs';
 class SmokeFailure extends Error {}
 
 const __filename = fileURLToPath(import.meta.url);
@@ -165,6 +165,32 @@ async function main() {
 
       lastJobData = await resp.json();
       jobStatus = lastJobData.status;
+      // The Worker deliberately parks a verified 429/503 job in queued state.
+      // Do not misreport this as a 5-minute PDF stall, or claim E2E success.
+      if (jobStatus === 'queued' &&
+          (lastJobData.progress_phase === 'waiting_provider' || lastJobData.progress_phase === 'waiting_quota')) {
+        const jobData=lastJobData;
+        let evidence;
+        try {
+          const attemptsResp=await fetch(`${WORKER_URL}/public/jobs/${jobId}/attempts?receipt=${encodeURIComponent(receipt)}`);
+          if(!attemptsResp.ok)throw Error('provider evidence missing');
+          const attempts=await attemptsResp.json();
+          evidence=assertGeminiDeferredJob(jobData,attempts,process.env.EXPECTED_GIT_SHA||'');
+        }catch{
+          console.error('   ❌ Unexpected Gemini waiting state [route_assert_failed]');
+          summary+='\n### Failed: route_assert_failed\n';
+          writeSummary(summary);
+          throw new SmokeFailure();
+        }
+        console.error(`   ❌ Gemini deferred after HTTP ${evidence.httpStatus} [${evidence.kind}]`);
+        summary+=`\n### External Gemini availability: ${evidence.kind}\n`;
+        summary+=`- **HTTP status**: ${evidence.httpStatus}\n`;
+        summary+=`- **Gemini failures**: ${evidence.failedRequests}\n`;
+        summary+='- **Verified state**: queued, no other-provider traffic\n';
+        summary+='- **Next action**: Restore Gemini provider availability, then rerun translated-PDF E2E.\n';
+        writeSummary(summary);
+        throw new SmokeFailure();
+      }
       const progress = lastJobData.progress_percent || 0;
       
       console.log(`\n--- Job Polling Update ---`);
@@ -178,7 +204,8 @@ async function main() {
         console.log(cleanLogTail(lastJobData.log_tail).replace(/^/gm, '  '));
       }
     } catch (err) {
-      // ignore transient errors
+      if(err instanceof SmokeFailure)throw err;
+      // ignore transient polling/network errors, not classified provider failures.
     }
   }
   console.log('');
