@@ -1,3 +1,4 @@
+import { attemptEpoch, attemptNumber, parseAttemptEpoch, nextJobProgress } from './jobProgress';
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { createRemoteJWKSet, jwtVerify, createLocalJWKSet } from 'jose'
@@ -1932,7 +1933,13 @@ app.post('/agent/claim', async (c) => {
   const result = await c.env.DB.prepare(
     `UPDATE jobs SET status = 'running', worker_id = ?, claimed_at = ?, started_at = ?,
        progress_phase = CASE WHEN deferred_until IS NOT NULL THEN 'resuming' ELSE progress_phase END,
-       progress_message = CASE WHEN deferred_until IS NOT NULL THEN 'Resuming after free API quota reset' ELSE progress_message END,
+       progress_message = CASE
+         WHEN deferred_until IS NOT NULL AND progress_phase = 'waiting_provider'
+           THEN 'Retrying after Gemini provider interruption'
+         WHEN deferred_until IS NOT NULL AND progress_phase = 'waiting_quota'
+           THEN 'Resuming after free API quota reset'
+         WHEN deferred_until IS NOT NULL THEN 'Resuming translation'
+         ELSE progress_message END,
        deferred_until = NULL
      WHERE id = ? AND status = 'queued'
        AND deleted_at IS NULL
@@ -1971,7 +1978,8 @@ app.post('/agent/jobs/:id/defer', async (c) => {
   const retrySeconds = body?.retry_after_seconds;
   const leaseWorkerId = body?.worker_id;
   const leaseClaimedAt = body?.claimed_at;
-  if(body?.reason !== 'quota_exhausted' ||
+  const deferReason=body?.reason;
+  if((deferReason !== 'quota_exhausted' && deferReason !== 'provider_unavailable') ||
      typeof retrySeconds !== 'number' || !Number.isInteger(retrySeconds) ||
      retrySeconds < 1 || retrySeconds > 604800 ||
      typeof leaseWorkerId !== 'string' || leaseWorkerId.length < 1 || leaseWorkerId.length > 128 ||
@@ -1981,22 +1989,28 @@ app.post('/agent/jobs/:id/defer', async (c) => {
   }
 
   const due = new Date(Date.now() + retrySeconds * 1000).toISOString();
+  const deferPhase=deferReason === 'provider_unavailable' ? 'waiting_provider' : 'waiting_quota';
+  const deferMessage=deferReason === 'provider_unavailable'
+    ? 'Gemini provider temporarily unavailable; scheduled to retry'
+    : 'Waiting for free API quota reset';
   const result = await c.env.DB.prepare(`
     UPDATE jobs
        SET status='queued', deferred_until=?, defer_count=defer_count+1,
            worker_id=NULL, claimed_at=NULL, started_at=NULL, finished_at=NULL,
-           progress_phase='waiting_quota',
-           progress_message='Waiting for free API quota reset', error_message=NULL
+           progress_phase=?,
+           progress_message=?, error_message=NULL
      WHERE id=? AND status='running' AND deleted_at IS NULL
-       AND worker_id=? AND claimed_at=?
+       -- The client sends the original claim timestamp; claimed_at is
+       -- refreshed on each progress heartbeat while started_at is stable.
+       AND worker_id=? AND started_at=?
        AND defer_count < 24
        -- Guest receipts expire after 24h: never promise to resume a job
        -- at a deadline when it will no longer be retrievable.
        AND (owner_type <> 'public' OR
            (public_expires_at IS NOT NULL AND julianday(public_expires_at) > julianday(?)))
-  `).bind(due,id,leaseWorkerId,leaseClaimedAt,due).run();
+  `).bind(due,deferPhase,deferMessage,id,leaseWorkerId,leaseClaimedAt,due).run();
   if(result.meta.changes !== 1) return c.json({error:'job_not_deferrable'},409);
-  return c.json({ok:true,status:'queued',progress_phase:'waiting_quota',deferred_until:due});
+  return c.json({ok:true,status:'queued',progress_phase:deferPhase,deferred_until:due});
 });
 
 app.post('/agent/jobs/:id/provider_stats', async (c) => {
@@ -2094,7 +2108,10 @@ app.post('/agent/jobs/:id/progress', async (c) => {
   const now = new Date().toISOString()
 
   let status = body.status || 'running';
-  if (status === 'succeeded') status = 'completed';
+  // Only the succeeded endpoint may finalize a verified PDF.
+  if (status === 'succeeded' || status === 'completed') {
+    return c.json({error: 'use_succeeded_endpoint'}, 400);
+  }
 
   const phase = body.progress_phase || '';
   const message = body.progress_message || '';
@@ -2110,7 +2127,9 @@ app.post('/agent/jobs/:id/progress', async (c) => {
         engine: String(meta.engine || '').substring(0, 50),
         route: String(meta.route || '').substring(0, 50),
         router_used: Boolean(meta.router_used),
-        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50)
+        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50),
+        ...(attemptEpoch(meta) ? {attempt_epoch:attemptEpoch(meta)} : {}),
+        ...(attemptNumber(meta) ? {attempt_number:attemptNumber(meta)} : {})
       };
 
       executionMetadata = JSON.stringify(parsed);
@@ -2121,19 +2140,17 @@ app.post('/agent/jobs/:id/progress', async (c) => {
   }
   const activeProviderName = body.active_provider_name || null;
 
-  const existing = await c.env.DB.prepare(`SELECT progress_percent FROM jobs WHERE id = ?`).bind(id).first();
-  if (!existing) return c.json({ error: 'Not found' }, 404);
-
-  const oldPercent = (existing.progress_percent as number) ?? 0;
-  let newPercent = body.progress_percent ?? oldPercent;
-
-  newPercent = Math.max(0, Math.min(100, Math.round(newPercent)));
-
-  if (status === 'completed') {
-    newPercent = 100;
-  } else if (status === 'running') {
-    newPercent = Math.max(oldPercent, newPercent);
-  }
+  const existing=await c.env.DB.prepare(
+    `SELECT progress_percent,execution_metadata FROM jobs WHERE id = ?`
+  ).bind(id).first();
+  if (!existing) return c.json({error:'Not found'},404);
+  const oldPercent=Number(existing.progress_percent ?? 0);
+  const oldEpoch=parseAttemptEpoch(existing.execution_metadata);
+  const newEpoch=parseAttemptEpoch(executionMetadata);
+  const {percent:newPercent,stale}=nextJobProgress(
+    oldPercent,oldEpoch,body.progress_percent,newEpoch,status
+  );
+  if (stale) return c.json({ok:true,ignored_stale_attempt:true});
 
   if (status === 'failed') {
     await c.env.DB.prepare(
@@ -2169,7 +2186,9 @@ app.post('/agent/jobs/:id/succeeded', async (c) => {
         engine: String(meta.engine || '').substring(0, 50),
         route: String(meta.route || '').substring(0, 50),
         router_used: Boolean(meta.router_used),
-        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50)
+        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50),
+        ...(attemptEpoch(meta) ? {attempt_epoch:attemptEpoch(meta)} : {}),
+        ...(attemptNumber(meta) ? {attempt_number:attemptNumber(meta)} : {})
       });
       if (executionMetadata.length > 1024) executionMetadata = null;
     } catch(e) { executionMetadata = null; }
@@ -2203,20 +2222,24 @@ app.post('/agent/jobs/:id/failed', async (c) => {
         engine: String(meta.engine || '').substring(0, 50),
         route: String(meta.route || '').substring(0, 50),
         router_used: Boolean(meta.router_used),
-        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50)
+        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50),
+        ...(attemptEpoch(meta) ? {attempt_epoch:attemptEpoch(meta)} : {}),
+        ...(attemptNumber(meta) ? {attempt_number:attemptNumber(meta)} : {})
       });
       if (executionMetadata.length > 1024) executionMetadata = null;
     } catch(e) { executionMetadata = null; }
   }
 
+  const failedMessage=typeof body.error_message==='string' && body.error_message.trim()
+    ? body.error_message.trim().slice(0,500) : 'Failed to process';
   if (executionMetadata) {
     await c.env.DB.prepare(
-      `UPDATE jobs SET status = 'failed', finished_at = ?, error_message = 'Failed to process', progress_phase = 'failed', execution_metadata = COALESCE(?, execution_metadata) WHERE id = ? AND status = 'running'`
-    ).bind(now.toISOString(), executionMetadata, id).run()
+      `UPDATE jobs SET status = 'failed', finished_at = ?, error_message = ?, progress_phase = 'failed', execution_metadata = COALESCE(?, execution_metadata) WHERE id = ? AND status = 'running'`
+    ).bind(now.toISOString(), failedMessage, executionMetadata, id).run()
   } else {
     await c.env.DB.prepare(
-      `UPDATE jobs SET status = 'failed', finished_at = ?, error_message = 'Failed to process', progress_phase = 'failed' WHERE id = ? AND status = 'running'`
-    ).bind(now.toISOString(), id).run()
+      `UPDATE jobs SET status = 'failed', finished_at = ?, error_message = ?, progress_phase = 'failed' WHERE id = ? AND status = 'running'`
+    ).bind(now.toISOString(), failedMessage, id).run()
   }
   return c.json({ ok: true })
 })
