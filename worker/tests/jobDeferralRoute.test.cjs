@@ -175,7 +175,8 @@ test('quota exhaustion persists a deferred job that is unclaimable until its dea
  const resumed=(await due.json()).job;
  assert.equal(resumed?.id,'job_a');
  assert.equal(typeof resumed?.claimed_at,'string');
- const claimed=sqlite.prepare("SELECT status,worker_id,deferred_until,defer_count FROM jobs WHERE id='job_a'").get();
+ const claimed=sqlite.prepare("SELECT status,worker_id,deferred_until,defer_count,progress_message FROM jobs WHERE id='job_a'").get();
+ assert.match(claimed.progress_message,/quota/i);
  assert.equal(claimed.status,'running');
  assert.equal(claimed.worker_id,'test-agent');
  assert.equal(claimed.deferred_until,null);
@@ -364,5 +365,14 @@ test('trusted agent defers transient Gemini provider outage with accurate waitin
  assert.match(job.progress_message,/Gemini|provider|capacity/i);
  assert.equal(job.defer_count,1);
  assert.ok(Date.parse(job.deferred_until)>Date.now()+800000);
+ sqlite.prepare("UPDATE jobs SET deferred_until=datetime('now', '-1 minute') WHERE id='provider_503'").run();
+ const response=await worker.fetch(req('/agent/claim','agent-secret',{worker_id:'pc-agent'}),env,{});
+ assert.equal((await response.json()).job.id,'provider_503');
+ const reclaimed=sqlite.prepare("SELECT status,progress_phase,progress_message,defer_count FROM jobs WHERE id='provider_503'").get();
+ assert.equal(reclaimed.status,'running');
+ assert.equal(reclaimed.progress_phase,'resuming');
+ assert.match(reclaimed.progress_message,/Gemini|provider/i);
+ assert.doesNotMatch(reclaimed.progress_message,/quota/i);
+ assert.equal(reclaimed.defer_count,1);
  sqlite.close();
 });

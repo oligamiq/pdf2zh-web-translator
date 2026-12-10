@@ -1933,7 +1933,13 @@ app.post('/agent/claim', async (c) => {
   const result = await c.env.DB.prepare(
     `UPDATE jobs SET status = 'running', worker_id = ?, claimed_at = ?, started_at = ?,
        progress_phase = CASE WHEN deferred_until IS NOT NULL THEN 'resuming' ELSE progress_phase END,
-       progress_message = CASE WHEN deferred_until IS NOT NULL THEN 'Resuming after free API quota reset' ELSE progress_message END,
+       progress_message = CASE
+         WHEN deferred_until IS NOT NULL AND progress_phase = 'waiting_provider'
+           THEN 'Retrying after Gemini provider interruption'
+         WHEN deferred_until IS NOT NULL AND progress_phase = 'waiting_quota'
+           THEN 'Resuming after free API quota reset'
+         WHEN deferred_until IS NOT NULL THEN 'Resuming translation'
+         ELSE progress_message END,
        deferred_until = NULL
      WHERE id = ? AND status = 'queued'
        AND deleted_at IS NULL
