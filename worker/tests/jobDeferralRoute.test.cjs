@@ -348,3 +348,21 @@ test('agent cleans abandoned uploading rows without claiming or deleting a fresh
  assert.equal((await claim.json()).job,null);
  sqlite.close();
 });
+
+test('trusted agent defers transient Gemini provider outage with accurate waiting_provider state', async()=>{
+ const worker=await makeWorker(),{db,sqlite}=createDB();
+ const env={DB:db,AGENT_TOKEN:'agent-secret',CORS_ORIGIN:'https://pdftr.pages.dev'};
+ sqlite.prepare("INSERT INTO jobs(id,status,original_filename,owner_type,progress_percent,worker_id,claimed_at,started_at) VALUES('provider_503','running','fake.pdf','firebase',0,'pc-agent','2026-12-10T11:00:02.000Z','2026-12-10T11:00:00.000Z')").run();
+ const payload={reason:'provider_unavailable',retry_after_seconds:900,worker_id:'pc-agent',claimed_at:'2026-12-10T11:00:00.000Z'};
+ const url='/agent/jobs/provider_503/defer';
+ assert.equal((await worker.fetch(req(url,'wrong',payload),env,{})).status,401);
+ const result=await worker.fetch(req(url,'agent-secret',payload),env,{});
+ assert.equal(result.status,200,await result.text());
+ const job=sqlite.prepare("SELECT status,progress_phase,progress_message,defer_count,deferred_until FROM jobs WHERE id='provider_503'").get();
+ assert.equal(job.status,'queued');
+ assert.equal(job.progress_phase,'waiting_provider');
+ assert.match(job.progress_message,/Gemini|provider|capacity/i);
+ assert.equal(job.defer_count,1);
+ assert.ok(Date.parse(job.deferred_until)>Date.now()+800000);
+ sqlite.close();
+});
