@@ -14,6 +14,7 @@
     "test:public-fallback": "rm -rf .tmp/public-fallback-test && tsc src/publicFallback.ts --target ES2022 --module commonjs --outDir .tmp/public-fallback-test --skipLibCheck && node --test tests/publicFallback.test.cjs",
     "test": "npm run typecheck && npm run test:retention && npm run test:public-fallback && npm run test:weekly-free && npm run test:gemini-relay && npm run test:quota-defer",
     "test:quota-defer": "node --test tests/jobDeferralRoute.test.cjs",
+    "test:job-progress": "node --test tests/jobProgressRoute.test.cjs",
     "test:weekly-free": "rm -rf .tmp/weekly-free-budget-test && tsc src/weeklyFreeBudget.ts --target ES2022 --module commonjs --lib ES2022,DOM --outDir .tmp/weekly-free-budget-test --skipLibCheck && node --test tests/weeklyFreeBudget.test.cjs",
     "test:gemini-relay": "rm -rf .tmp/gemini-relay-test && tsc src/geminiRelay.ts --target ES2022 --module commonjs --lib ES2022,DOM --outDir .tmp/gemini-relay-test --skipLibCheck && node --test tests/geminiRelay.test.cjs tests/geminiRelayRoute.test.cjs"
   },

@@ -1,3 +1,4 @@
+import { attemptEpoch, attemptNumber, parseAttemptEpoch, nextJobProgress } from './jobProgress';
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { createRemoteJWKSet, jwtVerify, createLocalJWKSet } from 'jose'
@@ -2094,7 +2095,10 @@ app.post('/agent/jobs/:id/progress', async (c) => {
   const now = new Date().toISOString()
 
   let status = body.status || 'running';
-  if (status === 'succeeded') status = 'completed';
+  // Only the succeeded endpoint may finalize a verified PDF.
+  if (status === 'succeeded' || status === 'completed') {
+    return c.json({error: 'use_succeeded_endpoint'}, 400);
+  }
 
   const phase = body.progress_phase || '';
   const message = body.progress_message || '';
@@ -2110,7 +2114,9 @@ app.post('/agent/jobs/:id/progress', async (c) => {
         engine: String(meta.engine || '').substring(0, 50),
         route: String(meta.route || '').substring(0, 50),
         router_used: Boolean(meta.router_used),
-        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50)
+        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50),
+        ...(attemptEpoch(meta) ? {attempt_epoch:attemptEpoch(meta)} : {}),
+        ...(attemptNumber(meta) ? {attempt_number:attemptNumber(meta)} : {})
       };
 
       executionMetadata = JSON.stringify(parsed);
@@ -2121,19 +2127,17 @@ app.post('/agent/jobs/:id/progress', async (c) => {
   }
   const activeProviderName = body.active_provider_name || null;
 
-  const existing = await c.env.DB.prepare(`SELECT progress_percent FROM jobs WHERE id = ?`).bind(id).first();
-  if (!existing) return c.json({ error: 'Not found' }, 404);
-
-  const oldPercent = (existing.progress_percent as number) ?? 0;
-  let newPercent = body.progress_percent ?? oldPercent;
-
-  newPercent = Math.max(0, Math.min(100, Math.round(newPercent)));
-
-  if (status === 'completed') {
-    newPercent = 100;
-  } else if (status === 'running') {
-    newPercent = Math.max(oldPercent, newPercent);
-  }
+  const existing=await c.env.DB.prepare(
+    `SELECT progress_percent,execution_metadata FROM jobs WHERE id = ?`
+  ).bind(id).first();
+  if (!existing) return c.json({error:'Not found'},404);
+  const oldPercent=Number(existing.progress_percent ?? 0);
+  const oldEpoch=parseAttemptEpoch(existing.execution_metadata);
+  const newEpoch=parseAttemptEpoch(executionMetadata);
+  const {percent:newPercent,stale}=nextJobProgress(
+    oldPercent,oldEpoch,body.progress_percent,newEpoch,status
+  );
+  if (stale) return c.json({ok:true,ignored_stale_attempt:true});
 
   if (status === 'failed') {
     await c.env.DB.prepare(
@@ -2169,7 +2173,9 @@ app.post('/agent/jobs/:id/succeeded', async (c) => {
         engine: String(meta.engine || '').substring(0, 50),
         route: String(meta.route || '').substring(0, 50),
         router_used: Boolean(meta.router_used),
-        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50)
+        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50),
+        ...(attemptEpoch(meta) ? {attempt_epoch:attemptEpoch(meta)} : {}),
+        ...(attemptNumber(meta) ? {attempt_number:attemptNumber(meta)} : {})
       });
       if (executionMetadata.length > 1024) executionMetadata = null;
     } catch(e) { executionMetadata = null; }
@@ -2203,20 +2209,24 @@ app.post('/agent/jobs/:id/failed', async (c) => {
         engine: String(meta.engine || '').substring(0, 50),
         route: String(meta.route || '').substring(0, 50),
         router_used: Boolean(meta.router_used),
-        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50)
+        backend_git_sha: String(meta.backend_git_sha || '').substring(0, 50),
+        ...(attemptEpoch(meta) ? {attempt_epoch:attemptEpoch(meta)} : {}),
+        ...(attemptNumber(meta) ? {attempt_number:attemptNumber(meta)} : {})
       });
       if (executionMetadata.length > 1024) executionMetadata = null;
     } catch(e) { executionMetadata = null; }
   }
 
+  const failedMessage=typeof body.error_message==='string' && body.error_message.trim()
+    ? body.error_message.trim().slice(0,500) : 'Failed to process';
   if (executionMetadata) {
     await c.env.DB.prepare(
-      `UPDATE jobs SET status = 'failed', finished_at = ?, error_message = 'Failed to process', progress_phase = 'failed', execution_metadata = COALESCE(?, execution_metadata) WHERE id = ? AND status = 'running'`
-    ).bind(now.toISOString(), executionMetadata, id).run()
+      `UPDATE jobs SET status = 'failed', finished_at = ?, error_message = ?, progress_phase = 'failed', execution_metadata = COALESCE(?, execution_metadata) WHERE id = ? AND status = 'running'`
+    ).bind(now.toISOString(), failedMessage, executionMetadata, id).run()
   } else {
     await c.env.DB.prepare(
-      `UPDATE jobs SET status = 'failed', finished_at = ?, error_message = 'Failed to process', progress_phase = 'failed' WHERE id = ? AND status = 'running'`
-    ).bind(now.toISOString(), id).run()
+      `UPDATE jobs SET status = 'failed', finished_at = ?, error_message = ?, progress_phase = 'failed' WHERE id = ? AND status = 'running'`
+    ).bind(now.toISOString(), failedMessage, id).run()
   }
   return c.json({ ok: true })
 })
