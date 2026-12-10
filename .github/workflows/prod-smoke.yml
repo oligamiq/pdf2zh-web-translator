@@ -81,7 +81,8 @@ jobs:
 
           {
             echo "Production smoke result: $result"
-            echo "Git SHA: $EXPECTED_GIT_SHA"
+            echo "Backend SHA check: ${EXPECTED_GIT_SHA:-not-pinned}"
+            echo "Workflow revision: ${{ github.sha }}"
 
             if [ -n "$failure_code" ]; then
               echo "Failure code: $failure_code"

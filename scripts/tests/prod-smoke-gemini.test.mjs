@@ -50,6 +50,8 @@ test('scheduled smoke must not require unrelated backend Git SHA and must classi
  const workflow=readFileSync(new URL('../../.github/workflows/prod-smoke.yml',import.meta.url),'utf8');
  assert.match(workflow,/EXPECTED_GIT_SHA:\s*\$\{\{\s*inputs\.expected_git_sha\s*\}\}/);
  assert.doesNotMatch(workflow,/expected_git_sha\s*\|\|\s*github\.sha/);
+ assert.ok(workflow.includes('Backend SHA check: ${EXPECTED_GIT_SHA:-not-pinned}'), 'a missing expected SHA must be visibly unpinned');
+ assert.ok(workflow.includes('Workflow revision: ${{ github.sha }}'), 'report workflow source revision separately');
  for(const code of ['gemini_provider_deferred','gemini_quota_deferred']){
   assert.ok(workflow.includes(code),code+' missing from CI failure-code recorder');
  }
