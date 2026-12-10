@@ -58,3 +58,17 @@ test('scheduled smoke must not require unrelated backend Git SHA and must classi
  const smoke=readFileSync(new URL('../prod-smoke-siliconflow.mjs',import.meta.url),'utf8');
  assert.ok(smoke.includes('assertGeminiDeferredJob(jobData,attempts'), 'smoke must validate server proof of wait state');
 });
+
+test('CI installs only declared Python control-plane dependencies before executing agent unit tests',()=>{
+ const ci=readFileSync(new URL('../../.github/workflows/ci.yml',import.meta.url),'utf8');
+ const req=readFileSync(new URL('../../pc-api-python/requirements.txt',import.meta.url),'utf8');
+ assert.ok(ci.includes('actions/setup-python@v5'));
+ assert.match(ci,/python-version:\s*'3\.11'/);
+ const step=ci.indexOf('Install Python agent test dependencies');
+ const run=ci.indexOf('Unit tests and type checks');
+ assert.ok(step>0&&run>step,'dependency setup must precede npm test');
+ for(const pkg of ['fastapi','httpx','aiofiles','cryptography']){
+  assert.ok(req.includes(pkg),'not an existing declared dependency: '+pkg);
+  assert.ok(ci.slice(step,run).includes(pkg),'missing CI agent test dependency: '+pkg);
+ }
+});
