@@ -49,13 +49,16 @@ trap 'rollback_on_error' ERR
 # REQUIRED: sidecar network_mode: service:pc-api resolves to an exact container ID.
 # Restarting PC alone leaves socat in the old, detached network namespace.
 "${candidate[@]}" up -d --no-build --no-deps --force-recreate pc-api-port-forward
-for i in $(seq 1 15); do
+# Production PC's Docker HEALTHCHECK has start_period=30s, interval=15s and
+# retries=4. 15*2s falsely rolled back a healthy-but-starting PC on 2026-12-10.
+# Allow at least 180s for heavy cold Python imports and shared host load.
+for i in $(seq 1 45); do
  if test "$(docker inspect v2-pc-api-1 --format '{{.State.Health.Status}}')" = healthy && check_public; then
   trap - ERR
   echo 'PC, port forward, and public Worker semantic health verified'
   exit 0
  fi
- sleep 2
+ sleep 4
 done
 echo 'PC was not end-to-end healthy after deployment; rolling back' >&2
 trap - ERR

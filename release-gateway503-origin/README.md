@@ -64,3 +64,30 @@ Local synthetic tests prove fixed classification; real successful translated
 and bilingual PDFs remain a separate acceptance gate. If the last Gemini 503
 continues, one synthetic smoke may be dispatched *after* deployment with D1
 cleanup and metered-budget checks to classify the observed error.
+
+## Verified deployment and cold-start timing correction (2026-12-10)
+
+The production deployment run succeeded after a false rollback exposed a too-short
+health gate. Actual Docker PC health check: `start_period=30s`, `interval=15s`,
+`retries=4`, `timeout=5s`. A previous 15 x 2-second polling loop rolled back
+an otherwise correct candidate while Docker still reported `starting`.
+That rollback succeeded and recovered public `ok:true`; an extended 45 x
+4-second readiness window was then run against the same image and succeeded.
+The real smoke run 48570520769 recorded the fixed diagnostic
+`pdftr_gateway_503_origin=upstream_error`: the protected Gateway received
+HTTP 503 from Google's Gemini API, not from Gateway's local admission logic.
+The synthetic job was durably deleted; this is **not** a passing Japanese
+translated+bilingual PDF E2E, and no extra provider probes should be repeated
+until there is a relevant provider-status change.
+
+The current safe on-host deploy command is:
+
+```sh
+bash release-gateway503-origin/redeploy.sh
+```
+
+It is read-only/idempotent when the current candidate is already running and
+both PC and sidecar/public-health checks pass. The script preflights zero
+active user jobs before a genuine replacement and uses a maximum 180-second
+health budget with coupled rollback. Both the historical fail-closed release
+script and the current release script enforce this timing in regression tests.
