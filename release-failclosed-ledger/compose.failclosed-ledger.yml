@@ -1,0 +1,3 @@
+services:
+  pc-api:
+    image: pdftr-pc-api:missing-ledger-failclosed-20261210-candidate
