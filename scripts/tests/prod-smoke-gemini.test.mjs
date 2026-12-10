@@ -72,3 +72,12 @@ test('CI installs only declared Python control-plane dependencies before executi
   assert.ok(ci.slice(step,run).includes(pkg),'missing CI agent test dependency: '+pkg);
  }
 });
+
+
+test('CI must prepare writable agent data directory before running Python tests',()=>{
+ const ci=readFileSync(new URL('../../.github/workflows/ci.yml',import.meta.url),'utf8');
+ const setup=ci.indexOf('Prepare isolated agent test storage');
+ const tests=ci.indexOf('Unit tests and type checks');
+ assert.ok(setup>0&&setup<tests,'Python test storage must be prepared before tests');
+ assert.match(ci.slice(setup,tests),/\/data/);
+});
