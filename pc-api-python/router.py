@@ -2,6 +2,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
 import httpx
 import logging
+import json
 import asyncio
 import secrets
 import socket
@@ -12,6 +13,28 @@ from quota_defer import is_gemini_gateway_route, quota_retry_after_seconds, reco
 logger = logging.getLogger("pc-api-python")
 
 ROUTER_STATES = {}
+
+# These exact fixed labels come from the protected Gateway's error.code
+# contract. Never log arbitrary upstream response contents or project details.
+_SAFE_GATEWAY_503_CODES = frozenset({
+    "upstream_error", "capacity_busy", "coordinator_unavailable",
+    "model_catalog_unavailable", "retry_deadline_exceeded",
+    "configuration_error", "free_weekly_quota_unavailable",
+    "coordinator_error",
+})
+
+
+def safe_gateway_503_code(raw: bytes | None) -> str:
+    """Classify a small already-buffered Gateway error body; never expose text."""
+    if not isinstance(raw, bytes) or not raw or len(raw) > 2048:
+        return "unknown"
+    try:
+        data = json.loads(raw.decode("utf-8", errors="strict"))
+        code = data.get("error", {}).get("code") if isinstance(data, dict) else None
+    except (UnicodeDecodeError, ValueError, TypeError, AttributeError):
+        return "unknown"
+    return code if isinstance(code, str) and code in _SAFE_GATEWAY_503_CODES else "unknown"
+
 
 async def is_public_provider_url(url: str) -> bool:
     try:
@@ -150,6 +173,12 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
                     stats["rate_limit_count"] += 1
                 stats["failure_count"] += 1
                 stats["last_error"] = f"HTTP {resp.status_code}"
+                if resp.status_code == 503 and is_gemini_gateway_route(base_url):
+                    # For non-streaming responses httpx already buffered the
+                    # body. Never consume an unbounded streaming error body.
+                    code = safe_gateway_503_code(resp.content if not is_stream else None)
+                    state["gateway_503_origin"] = code
+                    logger.info("pdftr_gateway_503_origin=%s", code)
                 if is_stream:
                     await resp.aclose()
                 await client.aclose()
