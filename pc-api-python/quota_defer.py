@@ -1,12 +1,30 @@
 """Bounded Retry-After handling for the protected PDFTR Gemini Free gateway."""
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+import hashlib
+import re
 from urllib.parse import urlparse
 
 GEMINI_GATEWAY_BASE = "https://pdftr.oligami.workers.dev/internal/gemini/v1"
 MIN_WAIT_SECONDS = 60
 DEFAULT_WAIT_SECONDS = 900
 MAX_WAIT_SECONDS = 604800
+
+# A trusted Gemini Gateway 503 with Retry-After represents a transient
+# provider failure. A longer floor prevents nested retries from burning the
+# weekly request budget while upstream is unavailable.
+PROVIDER_503_MIN_WAIT_SECONDS = 900
+PROVIDER_503_MAX_WAIT_SECONDS = 3600
+
+
+def trusted_gemini_503_wait(status: int, header: str | None, base_url: str | None) -> int | None:
+    if status != 503 or not is_gemini_gateway_route(base_url):
+        return None
+    if not isinstance(header, str) or not re.fullmatch(r"[1-9][0-9]{0,5}", header.strip()):
+        return None
+    delay = int(header.strip())
+    return max(PROVIDER_503_MIN_WAIT_SECONDS, min(PROVIDER_503_MAX_WAIT_SECONDS, delay))
+
 
 
 def is_gemini_gateway_route(base_url: str | None) -> bool:
@@ -59,15 +77,18 @@ def quota_wait_for_state(state: dict | None, *, router_used: bool) -> int | None
 
 async def request_quota_deferral(client, worker_api: str, agent_token: str,
                                  job_id: str, retry_after_seconds: int, *,
-                                 worker_id: str, claimed_at: str) -> dict:
+                                 worker_id: str, claimed_at: str,
+                                 reason: str = "quota_exhausted") -> dict:
     """Perform an authenticated, lease-bound D1 transition and verify acceptance."""
+    if reason not in ("quota_exhausted", "provider_unavailable"):
+        raise ValueError("Invalid defer reason")
     if not isinstance(job_id, str) or not job_id or not (MIN_WAIT_SECONDS <= retry_after_seconds <= MAX_WAIT_SECONDS):
         raise ValueError("Invalid Free quota defer request")
     if not isinstance(worker_id, str) or not worker_id or not isinstance(claimed_at, str) or not claimed_at:
         raise ValueError("Missing claimed-job identity")
     resp = await client.post(
         f"{worker_api.rstrip('/')}/agent/jobs/{job_id}/defer",
-        json={"reason": "quota_exhausted", "retry_after_seconds": retry_after_seconds,
+        json={"reason": reason, "retry_after_seconds": retry_after_seconds,
               "worker_id": worker_id, "claimed_at": claimed_at},
         headers={"Authorization": f"Bearer {agent_token}"},
     )
@@ -78,32 +99,64 @@ async def request_quota_deferral(client, worker_api: str, agent_token: str,
     return body
 
 
-def gemini_failed_segment_count(state: dict | None, *, router_used: bool) -> int:
-    """Count all failed request attempts for the protected PDFTR Gemini gateway.
-
-    The backend may report `finish` and generate a PDF despite untranslated
-    segments. A later success does not cancel any earlier failed segment.
-    Count only the dedicated Gemini route; preserve other providers' semantics.
-    """
-    if not router_used or not isinstance(state, dict):
-        return 0
+def _has_gemini_gateway(state: dict) -> bool:
     providers = state.get("providers")
-    stats = state.get("stats")
-    if not isinstance(providers, list) or not isinstance(stats, dict):
+    return isinstance(providers, list) and any(
+        isinstance(provider, dict) and is_gemini_gateway_route(provider.get("base_url"))
+        for provider in providers
+    )
+
+
+def record_router_request_result(state: dict, request_body: bytes, *, succeeded: bool) -> None:
+    """Record the final router outcome for a logical HTTP translation request.
+
+    Historical upstream HTTP failures remain in provider statistics for
+    diagnostics; they must not imply that this translation unit is missing.
+    Fingerprints prevent source text or prompts from entering state/logs.
+    A successful identical retry wins over a concurrent failed attempt.
+    """
+    if not isinstance(state, dict) or not isinstance(request_body, bytes) or not _has_gemini_gateway(state):
+        return
+    outcomes = state.setdefault("router_request_outcomes", {})
+    if not isinstance(outcomes, dict):
+        return
+    key = hashlib.sha256(request_body).hexdigest()
+    if succeeded:
+        outcomes[key] = True
+    else:
+        outcomes.setdefault(key, False)
+
+
+def gemini_failed_segment_count(state: dict | None, *, router_used: bool) -> int:
+    """Count unresolved router requests, not historical upstream failures.
+
+    pdf2zh-next can emit `finish` despite permanently failed requests, so
+    only requests with no successful equivalent response block completion.
+    """
+    if not router_used or not isinstance(state, dict) or not _has_gemini_gateway(state):
         return 0
-    count = 0
-    for provider in providers:
-        if not isinstance(provider, dict):
-            continue
-        if not is_gemini_gateway_route(provider.get("base_url")):
+    outcomes = state.get("router_request_outcomes")
+    if isinstance(outcomes, dict) and outcomes:
+        return sum(outcome is False for outcome in outcomes.values())
+    # Legacy/synthetic router states can contain counted provider failures
+    # without a per-logical-request outcome ledger. Treat those failures as
+    # unresolved rather than publishing a potentially untranslated PDF.
+    # A populated outcome ledger takes precedence: later successful retries
+    # legitimately resolve earlier HTTP errors.
+    stats = state.get("stats")
+    if not isinstance(stats, dict):
+        return 0
+    unresolved = 0
+    for provider in state["providers"]:
+        if not isinstance(provider, dict) or not is_gemini_gateway_route(provider.get("base_url")):
             continue
         provider_stats = stats.get(provider.get("id"))
         if not isinstance(provider_stats, dict):
             continue
-        failures = provider_stats.get("failure_count")
-        if type(failures) is int and failures > 0:
-            count += failures
-    return count
+        failed = provider_stats.get("failure_count")
+        if type(failed) is int and failed > 0:
+            unresolved += failed
+    return unresolved
 
 
 def router_cache_model(job_id: str) -> str:

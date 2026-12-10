@@ -7,7 +7,7 @@ import secrets
 import socket
 import ipaddress
 from urllib.parse import urlparse
-from quota_defer import is_gemini_gateway_route, quota_retry_after_seconds
+from quota_defer import is_gemini_gateway_route, quota_retry_after_seconds, record_router_request_result, trusted_gemini_503_wait
 
 logger = logging.getLogger("pc-api-python")
 
@@ -56,8 +56,11 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
     # Results from requests already in flight must not clear this marker.
     quota_wait = state.get("quota_defer_seconds")
     if type(quota_wait) is int and 60 <= quota_wait <= 604800:
+        upstream_wait = state.get("quota_defer_reason") == "provider_unavailable"
         return Response(
-            "Gemini Free capacity exhausted", status_code=429,
+            "Gemini provider temporarily unavailable" if upstream_wait
+            else "Gemini Free capacity exhausted",
+            status_code=503 if upstream_wait else 429,
             headers={"Retry-After": str(quota_wait)},
         )
 
@@ -150,17 +153,29 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
                 if is_stream:
                     await resp.aclose()
                 await client.aclose()
-                if resp.status_code == 429 and is_gemini_gateway_route(base_url):
-                    retry_seconds = quota_retry_after_seconds(resp.headers.get("retry-after"))
+                transient_503_wait = trusted_gemini_503_wait(
+                    resp.status_code, resp.headers.get("retry-after"), base_url
+                )
+                if is_gemini_gateway_route(base_url) and (
+                    resp.status_code == 429 or transient_503_wait is not None
+                ):
+                    reason = "provider_unavailable" if transient_503_wait is not None else "quota_exhausted"
+                    retry_seconds = (transient_503_wait if transient_503_wait is not None
+                                     else quota_retry_after_seconds(resp.headers.get("retry-after")))
+                    # Only exact protected gateway + a positive Retry-After can
+                    # defer HTTP 503. Never conflate a generic provider failure,
+                    # an invalid model or a missing secret with a capacity wait.
                     state["quota_defer_seconds"] = retry_seconds
+                    state["quota_defer_reason"] = reason
                     quota_event = state.get("quota_defer_event")
                     if isinstance(quota_event, asyncio.Event):
                         quota_event.set()
-                    # Do not spend another provider's quota while this translation awaits
-                    # the Free Gemini capacity reset.
                     state["consecutive_router_failures"] = state.get("consecutive_router_failures", 0) + 1
+                    record_router_request_result(state, req_body, succeeded=False)
                     return Response(
-                        "Gemini Free capacity exhausted", status_code=429,
+                        "Gemini provider temporarily unavailable" if transient_503_wait is not None
+                        else "Gemini Free capacity exhausted",
+                        status_code=503 if transient_503_wait is not None else 429,
                         headers={"Retry-After": str(retry_seconds)}
                     )
                 final_response = Response(f"Provider failed with {resp.status_code}", status_code=resp.status_code)
@@ -170,6 +185,7 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
             
             if not is_stream:
                 stats["success_count"] += 1
+                record_router_request_result(state, req_body, succeeded=True)
                 # Keep a quota error observed by another in-flight segment.
                 state["consecutive_router_failures"] = 0
                 body_bytes = resp.content
@@ -181,16 +197,19 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
                 )
             
             async def stream_generator():
-                stream_success = True
+                stream_success = False
                 try:
                     async for chunk in resp.aiter_raw():
                         yield chunk
+                    stream_success = True
                 except Exception as e:
-                    stream_success = False
                     stats["failure_count"] += 1
                     stats["last_error"] = f"Mid-stream error: {str(e)[:200]}"
                     raise
                 finally:
+                    # The client may disconnect early without raising an Exception.
+                    # Only exhausting the stream proves a complete response.
+                    record_router_request_result(state, req_body, succeeded=stream_success)
                     if stream_success:
                         # Streaming success cannot undo a concurrent segment's 429.
                         stats["success_count"] += 1
@@ -212,4 +231,5 @@ async def handle_router_request(job_id: str, request: Request, router_token: str
             continue
             
     state["consecutive_router_failures"] = state.get("consecutive_router_failures", 0) + 1
+    record_router_request_result(state, req_body, succeeded=False)
     return final_response or Response("All providers failed", status_code=502)

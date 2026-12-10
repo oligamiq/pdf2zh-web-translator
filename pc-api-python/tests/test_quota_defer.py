@@ -45,7 +45,7 @@ class RouterCacheScopeTests(unittest.TestCase):
 
 
 class GeminiFailureAccountingTests(unittest.TestCase):
-    def test_counts_failed_gemini_segments_even_after_success(self):
+    def test_only_unresolved_router_requests_block_finished_job(self):
         state={
             "providers":[
                 {"id":"gemini","base_url":"https://pdftr.oligami.workers.dev/internal/gemini/v1","provider_type":"openai_compatible"},
@@ -55,9 +55,43 @@ class GeminiFailureAccountingTests(unittest.TestCase):
                 "gemini":{"failure_count":2,"success_count":31,"last_http_status":200},
                 "other":{"failure_count":7,"success_count":0},
             },
+            "router_request_outcomes": {"failed-a": False, "failed-b": False, "completed": True},
         }
         self.assertEqual(gemini_failed_segment_count(state,router_used=True),2)
         self.assertEqual(gemini_failed_segment_count(state,router_used=False),0)
+
+    def test_recovered_http_errors_do_not_mean_missing_translations(self):
+        state = {
+            "providers": [{"id": "g", "base_url": "https://pdftr.oligami.workers.dev/internal/gemini/v1"}],
+            "stats": {"g": {"failure_count": 2, "success_count": 3}},
+            "router_request_outcomes": {"unit-one": True, "unit-two": True},
+        }
+        self.assertEqual(gemini_failed_segment_count(state, router_used=True), 0)
+
+    def test_unrecovered_request_not_hidden_by_later_success(self):
+        state = {
+            "providers": [{"id": "g", "base_url": "https://pdftr.oligami.workers.dev/internal/gemini/v1"}],
+            "stats": {"g": {"failure_count": 1, "success_count": 2}},
+            "router_request_outcomes": {"failed-unit": False, "other-unit": True},
+        }
+        self.assertEqual(gemini_failed_segment_count(state, router_used=True), 1)
+
+    def test_legacy_missing_request_ledger_never_publishes_failed_gemini_segments(self):
+        state={
+            "providers":[
+                {"id":"gemini","base_url":"https://pdftr.oligami.workers.dev/internal/gemini/v1"},
+                {"id":"other","base_url":"https://backup.example/v1"},
+            ],
+            "stats":{"gemini":{"failure_count":2,"success_count":1},
+                     "other":{"failure_count":4}},
+        }
+        self.assertEqual(gemini_failed_segment_count(state,router_used=True),2)
+        state["router_request_outcomes"]={}
+        self.assertEqual(gemini_failed_segment_count(state,router_used=True),2)
+        state["router_request_outcomes"]={"resolved":True}
+        self.assertEqual(gemini_failed_segment_count(state,router_used=True),0)
+        state["router_request_outcomes"]={"missing":False}
+        self.assertEqual(gemini_failed_segment_count(state,router_used=True),1)
 
     def test_non_gateway_and_invalid_stats_do_not_trigger_gemini_failure(self):
         cases=[
@@ -69,6 +103,67 @@ class GeminiFailureAccountingTests(unittest.TestCase):
         for state in cases:
             with self.subTest(state=state):
                 self.assertEqual(gemini_failed_segment_count(state,router_used=True),0)
+
+
+class RouterTerminalOutcomesTests(unittest.TestCase):
+    def _run_synthetic(self, responses, messages, providers=None):
+        async def run():
+            recorded = []
+            real_client = httpx.AsyncClient
+
+            def transport(request):
+                recorded.append(str(request.url))
+                status = responses[len(recorded) - 1]
+                return httpx.Response(status, json={"choices": [{"message": {"content": "訳文"}}]}, request=request)
+
+            def new_client(*args, **kwargs):
+                return real_client(transport=httpx.MockTransport(transport), **kwargs)
+
+            state = {
+                "token": "test-token",
+                "providers": providers or [{
+                    "id": "gateway", "base_url": "https://pdftr.oligami.workers.dev/internal/gemini/v1",
+                    "api_key": "opaque", "model": "gemini-3.1-flash-lite",
+                }],
+                "stats": {}, "consecutive_router_failures": 0,
+            }
+            router.ROUTER_STATES["example"] = state
+            try:
+                with patch.object(router, "is_public_provider_url", return_value=True), patch.object(router.httpx, "AsyncClient", new_client):
+                    statuses = []
+                    for content in messages:
+                        reply = await router.handle_router_request("example", asgi_request({
+                            "model": "router", "stream": False,
+                            "messages": [{"role": "user", "content": content}],
+                        }), "test-token")
+                        statuses.append(reply.status_code)
+                return statuses, state, recorded
+            finally:
+                router.ROUTER_STATES.pop("example", None)
+        return asyncio.run(run())
+
+    def test_gateway_failure_then_same_request_success_does_not_switch(self):
+        codes, state, called = self._run_synthetic([500, 200], ["same-unit", "same-unit"])
+        self.assertEqual(codes, [500, 200])
+        self.assertEqual(len(called), 2)
+        self.assertEqual(state["stats"]["gateway"]["failure_count"], 1)
+        self.assertEqual(gemini_failed_segment_count(state, router_used=True), 0)
+
+    def test_unrelated_success_must_not_hide_unrecovered_request(self):
+        codes, state, _ = self._run_synthetic([500, 200], ["failed-unit", "other-unit"])
+        self.assertEqual(codes, [500, 200])
+        self.assertEqual(gemini_failed_segment_count(state, router_used=True), 1)
+
+    def test_fallback_success_in_one_router_call_is_not_incomplete(self):
+        providers = [
+            {"id": "gateway", "base_url": "https://pdftr.oligami.workers.dev/internal/gemini/v1"},
+            {"id": "backup", "base_url": "https://backup.example/v1"},
+        ]
+        codes, state, called = self._run_synthetic([500, 200], ["unit"], providers)
+        self.assertEqual(codes, [200])
+        self.assertEqual(len(called), 2)
+        self.assertEqual(state["stats"]["gateway"]["failure_count"], 1)
+        self.assertEqual(gemini_failed_segment_count(state, router_used=True), 0)
 
 
 class QuotaDeferTests(unittest.TestCase):
@@ -213,6 +308,78 @@ class QuotaDeferTests(unittest.TestCase):
 
 
 
+class Provider503DeferralTests(unittest.TestCase):
+    def _run_503(self, *, base_url="https://pdftr.oligami.workers.dev/internal/gemini/v1", retry_after="1", with_backup=True):
+        async def run():
+            calls = []
+            real_client = httpx.AsyncClient
+
+            def respond(request):
+                calls.append(str(request.url))
+                return httpx.Response(
+                    503,
+                    json={"error":{"code":"upstream_error","message":"Gemini request failed"}},
+                    headers={"Retry-After":retry_after} if retry_after is not None else {},
+                    request=request,
+                )
+
+            def new_client(*args, **kwargs):
+                return real_client(transport=httpx.MockTransport(respond), **kwargs)
+
+            state={
+                "token":"test-token",
+                "providers":[{"id":"gateway","base_url":base_url,
+                               "api_key":"synthetic","model":"gemini-3.1-flash-lite"}],
+                "stats":{},"consecutive_router_failures":0,
+                "quota_defer_event":asyncio.Event(),
+            }
+            if with_backup:
+                state["providers"].append({
+                    "id":"backup","base_url":"https://backup.example/v1",
+                    "api_key":"synthetic","model":"backup-model",
+                })
+            router.ROUTER_STATES["example"]=state
+            try:
+                with patch.object(router,"is_public_provider_url",return_value=True),patch.object(router.httpx,"AsyncClient",new_client):
+                    payload=asgi_request({
+                        "model":"router","stream":False,
+                        "messages":[{"role":"user","content":"synthetic"}],
+                    })
+                    first=await router.handle_router_request("example",payload,"test-token")
+                    second=await router.handle_router_request(
+                        "example",asgi_request({"model":"router","stream":False,
+                                                  "messages":[{"role":"user","content":"synthetic2"}]}),
+                        "test-token",
+                    )
+                return first,second,state,calls
+            finally:
+                router.ROUTER_STATES.pop("example",None)
+        return asyncio.run(run())
+
+    def test_gateway_503_retry_after_defers_and_stops_other_upstream_calls(self):
+        first,second,state,calls=self._run_503()
+        self.assertEqual(first.status_code,503)
+        self.assertEqual(second.status_code,503)
+        self.assertEqual(len(calls),1,"never switch providers or spend more requests after retryable 503")
+        self.assertEqual(state.get("quota_defer_reason"),"provider_unavailable")
+        self.assertEqual(state.get("quota_defer_seconds"),900)
+        self.assertTrue(state["quota_defer_event"].is_set())
+
+    def test_503_without_retry_hint_does_not_claim_capacity_deferral(self):
+        _,_,state,calls=self._run_503(retry_after=None,with_backup=False)
+        self.assertIsNone(state.get("quota_defer_seconds"))
+        self.assertFalse(state["quota_defer_event"].is_set())
+        self.assertEqual(len(calls),2)
+
+    def test_503_from_non_gateway_does_not_gain_trusted_defer_privileges(self):
+        _,_,state,calls=self._run_503(
+            base_url="https://other.example/v1",retry_after="1",with_backup=False
+        )
+        self.assertIsNone(state.get("quota_defer_seconds"))
+        self.assertFalse(state["quota_defer_event"].is_set())
+        self.assertEqual(len(calls),2)
+
+
 class AgentQuotaDeferralTests(unittest.IsolatedAsyncioTestCase):
     async def test_post_defer_transitions_running_job_to_queued(self):
         seen = []
@@ -230,6 +397,21 @@ class AgentQuotaDeferralTests(unittest.IsolatedAsyncioTestCase):
             "reason": "quota_exhausted", "retry_after_seconds": 3600,
             "worker_id": "worker-1", "claimed_at": "2026-11-24T07:00:00.000Z"
         })
+
+    async def test_provider_outage_deferral_uses_specific_typed_reason(self):
+        recorded=[]
+        def reply(request):
+            recorded.append(json.loads(request.content))
+            return httpx.Response(200,json={"ok":True,"status":"queued"},request=request)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
+            await request_quota_deferral(
+                client,"https://worker.example","agent-secret",
+                "job_outage",900,worker_id="test-agent",
+                claimed_at="2026-12-10T10:00:00.000Z",
+                reason="provider_unavailable",
+            )
+        self.assertEqual(recorded[0]["reason"],"provider_unavailable")
+        self.assertEqual(recorded[0]["retry_after_seconds"],900)
 
     async def test_deferral_rejects_failed_or_ambiguous_worker_response(self):
         async with httpx.AsyncClient(transport=httpx.MockTransport(

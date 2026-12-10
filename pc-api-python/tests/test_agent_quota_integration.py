@@ -642,7 +642,9 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError): await task
                     router.ROUTER_STATES.pop("synthetic_partial_job",None)
-        self.assertEqual(engine_calls,["OpenAICompatible"])
+        # The bounded recovery policy now retries one cached Gemini pass.
+        # When failures persist, both passes must fail without publishing PDFs.
+        self.assertEqual(engine_calls,["OpenAICompatible","OpenAICompatible"])
         self.assertIn("/jobs/synthetic_partial_job/failed",[name for name,_ in requests])
         self.assertNotIn("/jobs/synthetic_partial_job/succeeded",[name for name,_ in requests])
         self.assertNotIn("/jobs/synthetic_partial_job/defer",[name for name,_ in requests])

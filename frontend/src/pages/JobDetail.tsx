@@ -1,4 +1,5 @@
 import { jobStatusLabel } from '../jobLifecycle';
+import { jobAttemptNumber } from '../progressAttempt';
 import { createSignal, onMount, Show, onCleanup, createEffect } from 'solid-js';
 import { useParams, A } from '@solidjs/router';
 import { getJob, downloadJob, getJobAttempts, getPdfUrl } from '../api';
@@ -89,8 +90,14 @@ export default function JobDetail() {
                   <div style={`width: ${Math.max(0, Math.min(100, Math.round(job().progress_percent ?? 0)))}%; background: #60a5fa; height: 100%; transition: width 0.3s;`} />
                 </div>
                 <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                  {Math.max(0, Math.min(100, Math.round(job().progress_percent ?? 0)))}% 
-                  <Show when={job().progress_phase}> - {job().progress_phase}</Show>
+                  {Math.max(0, Math.min(100, Math.round(job().progress_percent ?? 0)))}%
+                  <Show when={jobAttemptNumber(job().execution_metadata)}>
+                    {(attempt) => <span> · 試行{attempt()}回目</span>}
+                  </Show>
+                  <Show when={job().active_provider_name}>
+                    <span> · {job().active_provider_name}</span>
+                  </Show>
+                  <Show when={job().progress_phase}> · {job().progress_phase}</Show>
                 </div>
                 <Show when={job().progress_message}>
                   <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">{job().progress_message}</div>
