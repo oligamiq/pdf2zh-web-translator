@@ -23,10 +23,14 @@ import httpx
 import aiofiles
 
 from pdf2zh_next.high_level import SettingsModel
-from native_translation_lifecycle import managed_translation_stream as do_translate_async_stream, native_writer_active, quota_interruptible_stream
+from native_translation_lifecycle import (
+    managed_translation_stream as do_translate_async_stream, native_writer_active,
+    quota_interruptible_stream, bounded_native_progress_stream, terminate_current_native_children
+)
 import math
 from router import handle_router_request, ROUTER_STATES
 from quota_defer import quota_wait_for_state, request_quota_deferral, gemini_failed_segment_count, router_cache_model
+from recovery_policy import choose_engine_types, should_recover_router_attempt, next_attempt_epoch
 from job_cache_archive import (
     archive_expiry_for_claim, archive_job_cache, restore_job_cache,
     purge_job_cache, sweep_expired_archives, scrub_stale_router_cache,
@@ -659,6 +663,7 @@ async def agent_loop():
                         job_success = False
                         final_error_str = "All providers failed."
                         quota_wait_seconds = None
+                        quota_defer_reason = "quota_exhausted"
                         
                         from router import ROUTER_STATES
                         router_token = secrets.token_urlsafe(32)
@@ -672,8 +677,20 @@ async def agent_loop():
                         }
                         
                         engines_to_try = []
+                        enable_native_fallback = os.getenv(
+                            "PDFTR_ENABLE_NATIVE_SILICONFLOW_FALLBACK", "0"
+                        ) == "1"
+                        allowed_engines = choose_engine_types(
+                            provider_snapshots, enable_native_fallback=enable_native_fallback
+                        )
                         for provider in provider_snapshots:
                             if provider.get("provider_type") == "siliconflow_free":
+                                if "SiliconFlowFree" not in allowed_engines:
+                                    logger.info(
+                                        "Skipping unreliable native free fallback for job %s; "
+                                        "router recovery will be bounded", job_id
+                                    )
+                                    continue
                                 engines_to_try.append({
                                     "engine_config": {"translate_engine_type": "SiliconFlowFree"},
                                     "display_name": provider.get("display_name"),
@@ -701,6 +718,7 @@ async def agent_loop():
 
                         last_progress_time = asyncio.get_event_loop().time()
                         last_progress_percent = 15
+                        last_attempt_epoch = 0
                         
                         from collections import deque
                         log_tail = deque(maxlen=100)
@@ -724,13 +742,21 @@ async def agent_loop():
                             state = ROUTER_STATES.get(job_id)
                             if state is not None:
                                 state["active_provider_name"] = display_name
-                            if engine_idx > 0:
-                                await report_progress(
-                                    last_progress_percent,
-                                    "retrying",
-                                    f"Retrying with {display_name}",
-                                    active_provider_name=display_name,
-                                )
+                            # Progress is monotonic within one translation pass, not
+                            # across a failed pass and the next engine/recovery pass.
+                            last_progress_percent = 0
+                            last_progress_time = asyncio.get_event_loop().time()
+                            last_attempt_epoch = next_attempt_epoch(last_attempt_epoch)
+                            await report_progress(
+                                0,
+                                "retrying" if engine_idx > 0 else "starting",
+                                f"Attempt {engine_idx + 1}: {display_name}",
+                                active_provider_name=display_name,
+                                execution_metadata={
+                                    "attempt_epoch": last_attempt_epoch,
+                                    "attempt_number": engine_idx + 1,
+                                },
+                            )
 
                             await report_attempt(
                                 engine_info.get("id"),
@@ -751,6 +777,8 @@ async def agent_loop():
                                 "route": route_val,
                                 "router_used": router_used_val,
                                 "backend_git_sha": os.environ.get("GIT_SHA", "unknown"),
+                                "attempt_epoch": last_attempt_epoch,
+                                "attempt_number": engine_idx + 1,
                             }
 
                             logger.info(
@@ -761,9 +789,31 @@ async def agent_loop():
                             try:
                                 quota_event = (ROUTER_STATES[job_id]["quota_defer_event"]
                                                if router_used_val else None)
-                                async with aclosing(quota_interruptible_stream(
-                                    do_translate_async_stream(settings, input_path), quota_event,
-                                )) as events:
+                                translation_stream = quota_interruptible_stream(
+                                    do_translate_async_stream(settings, input_path), quota_event
+                                )
+                                if not router_used_val:
+                                    # The native free engine retries 429/5xx internally
+                                    # without a router quota signal. Do not let it consume
+                                    # the worker for an hour without making progress.
+                                    def native_seconds(name, default):
+                                        try:
+                                            value = float(os.environ.get(name, default))
+                                        except (ValueError, TypeError):
+                                            return default
+                                        return value if math.isfinite(value) and 1 <= value <= 3600 else default
+
+                                    translation_stream = bounded_native_progress_stream(
+                                        translation_stream,
+                                        idle_timeout_seconds=native_seconds(
+                                            "PDFTR_NATIVE_IDLE_SECONDS", 240.0
+                                        ),
+                                        max_total_seconds=native_seconds(
+                                            "PDFTR_NATIVE_MAX_SECONDS", 1200.0
+                                        ),
+                                        abort=terminate_current_native_children,
+                                    )
+                                async with aclosing(translation_stream) as events:
                                     async for event in events:
                                         if job_id in CANCEL_REQUESTED:
                                             raise RuntimeError("Job cancellation requested during translation")
@@ -845,12 +895,24 @@ async def agent_loop():
                                 pause_seconds = quota_wait_for_state(state, router_used=router_used_val)
                                 if pause_seconds is not None:
                                     quota_wait_seconds = pause_seconds
-                                    final_error_str = "Waiting for Gemini Free quota to reset"
-                                    logger.info("Job %s waiting for Gemini Free quota: %d seconds", job_id, pause_seconds)
+                                    quota_defer_reason = (
+                                        "provider_unavailable" if state.get("quota_defer_reason") == "provider_unavailable"
+                                        else "quota_exhausted"
+                                    )
+                                    upstream_outage = quota_defer_reason == "provider_unavailable"
+                                    final_error_str = (
+                                        "Gemini HTTP 503: provider temporarily unavailable; retry deferred"
+                                        if upstream_outage else "Waiting for Gemini Free quota to reset"
+                                    )
+                                    logger.info(
+                                        "Job %s waiting for Gemini %s: %d seconds",
+                                        job_id, quota_defer_reason, pause_seconds
+                                    )
                                     await report_progress(
                                         last_progress_percent,
-                                        "waiting_quota",
-                                        "Waiting for free API capacity; this job will be retried",
+                                        "waiting_provider" if upstream_outage else "waiting_quota",
+                                        "Gemini temporarily unavailable; retry scheduled"
+                                        if upstream_outage else "Waiting for free API capacity; this job will be retried",
                                         active_provider_name=active_display_name,
                                         execution_metadata=execution_metadata,
                                     )
@@ -861,8 +923,8 @@ async def agent_loop():
                                             active_display_name,
                                             engine_info.get("model"),
                                             "failed",
-                                            http_status=429,
-                                            error_message="Free API quota exhausted; job deferred",
+                                            http_status=503 if upstream_outage else 429,
+                                            error_message=final_error_str,
                                         )
                                     # A capacity wait is not grounds to run another translation provider.
                                     break
@@ -933,6 +995,33 @@ async def agent_loop():
                                         error_message=error_str,
                                     )
 
+                                # Rebuild the PDF once through the same job-specific
+                                # Gemini cache. Successful translations are cached,
+                                # so only missing text should need new API requests.
+                                # Never accept an incomplete first-pass PDF.
+                                unresolved = gemini_failed_segment_count(
+                                    state, router_used=router_used_val
+                                )
+                                recovery_pass = engine_info.get("recovery_pass", 0)
+                                if (
+                                    router_used_val
+                                    and pause_seconds is None
+                                    and job_id not in CANCEL_REQUESTED
+                                    and should_recover_router_attempt(
+                                        unresolved_count=unresolved,
+                                        recovery_pass=recovery_pass,
+                                    )
+                                ):
+                                    engines_to_try.insert(
+                                        engine_idx + 1,
+                                        {**engine_info, "recovery_pass": recovery_pass + 1},
+                                    )
+                                    logger.warning(
+                                        "Job %s: %d unresolved Gemini requests; "
+                                        "retrying same route with cached paragraphs (pass %d)",
+                                        job_id, unresolved, recovery_pass + 1,
+                                    )
+
                         state = ROUTER_STATES.pop(job_id, None)
                         final_display_name = state.get("active_provider_name", "Unknown") if state else "Unknown"
                         if state and state.get("stats"):
@@ -970,7 +1059,8 @@ async def agent_loop():
                             try:
                                 await request_quota_deferral(
                                     client, worker_api, agent_token, job_id, quota_wait_seconds,
-                                    worker_id=worker_id, claimed_at=job.get("claimed_at", "")
+                                    worker_id=worker_id, claimed_at=job.get("claimed_at", ""),
+                                    reason=quota_defer_reason,
                                 )
                                 quota_deferred = True
                                 logger.info("Job %s durably deferred for %d seconds", job_id, quota_wait_seconds)
@@ -992,7 +1082,7 @@ async def agent_loop():
                                 logger.error(f"failed to report success: {e}")
                         elif not quota_deferred:
                             try:
-                                payload = {}
+                                payload = {"error_message": str(final_error_str)[:500]}
                                 if "execution_metadata" in locals() and execution_metadata:
                                     payload["execution_metadata"] = execution_metadata
                                 response = await client.post(
