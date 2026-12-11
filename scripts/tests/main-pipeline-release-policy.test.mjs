@@ -16,6 +16,8 @@ test('push-to-main is build and test only; production is host-managed', () => {
   assert.doesNotMatch(mainWorkflow, /uses:\s*\.\/\.github\/workflows\/deploy-(worker|backend|frontend)\.yml/);
   assert.doesNotMatch(mainWorkflow, /uses:\s*\.\/\.github\/workflows\/prod-smoke\.yml/);
   assert.doesNotMatch(mainWorkflow, /\bcrane\s+tag\b/);
+  assert.doesNotMatch(mainWorkflow, /docker-compose\.autodeploy\.yml/, 'inactive Watchtower template must not be validated as the production deploy config');
+  assert.doesNotMatch(mainWorkflow, /com\.centurylinklabs\.watchtower\.enable/, 'no false proof that Watchtower is enabled on the live host');
 });
 
 test('pipeline declares non-deployment explicitly in GitHub step summary', () => {
