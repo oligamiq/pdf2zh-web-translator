@@ -37,6 +37,17 @@ RUN printf '%s  %s\n' \
     && cd /build/babeldoc \
     && git apply --check /tmp/japanese-cmap-glossary.patch \
     && git apply /tmp/japanese-cmap-glossary.patch
+# Fix near-zero-area plain-text grazing of a true footnote fallback line.
+# Additive on top of ALL prior verified math, ligature and Japanese patches.
+# Refuse an unexpected source or changed patch digest rather than silently
+# weakening those earlier protections.
+COPY babeldoc-patches/babeldoc-0.7.1-grazing-fallback-layout.patch /tmp/grazing-fallback-layout.patch
+RUN printf '%s  %s\n' \
+    b429f238f7b0b5c0f589ab303223787621d69ea5b4da8444d1894cfa90f3297e \
+    /tmp/grazing-fallback-layout.patch | sha256sum -c - \
+    && cd /build/babeldoc \
+    && git apply --check /tmp/grazing-fallback-layout.patch \
+    && git apply /tmp/grazing-fallback-layout.patch
 ENV CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release --manifest-path /build/babeldoc/rust/Cargo.toml \

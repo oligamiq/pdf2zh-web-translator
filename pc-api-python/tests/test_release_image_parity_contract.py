@@ -57,6 +57,23 @@ class VerifiedImageBuildContractTests(unittest.TestCase):
             '4f88750b91023fb0dff079141da6837c3c43c952238315af5531c809b24764f3',
         )
 
+    def test_footnote_layout_patch_is_verified_after_all_previous_fixes(self):
+        dockerfile = (ROOT / 'Dockerfile').read_text(encoding='utf-8')
+        patch = ROOT / 'babeldoc-patches' / 'babeldoc-0.7.1-grazing-fallback-layout.patch'
+        self.assertTrue(patch.is_file(), 'Do not silently lose the footnote ownership repair')
+        self.assertEqual(
+            hashlib.sha256(patch.read_bytes()).hexdigest(),
+            'b429f238f7b0b5c0f589ab303223787621d69ea5b4da8444d1894cfa90f3297e',
+        )
+        self.assertIn('COPY babeldoc-patches/babeldoc-0.7.1-grazing-fallback-layout.patch', dockerfile)
+        self.assertIn('git apply --check /tmp/grazing-fallback-layout.patch', dockerfile)
+        self.assertIn('git apply /tmp/grazing-fallback-layout.patch', dockerfile)
+        self.assertLess(
+            dockerfile.index('git apply /tmp/japanese-cmap-glossary.patch'),
+            dockerfile.index('git apply /tmp/grazing-fallback-layout.patch'),
+            'Do not re-order or replace the existing math/ligature/Japanese patches',
+        )
+
     def test_vendor_script_refuses_unreviewed_upstream(self):
         import importlib.util
         script = ROOT / 'vendor_patches' / 'patch_siliconflowfree.py'
