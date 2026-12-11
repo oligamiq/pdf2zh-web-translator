@@ -4,6 +4,7 @@ import path from 'node:path';
 const distPath = fs.existsSync('frontend/dist') ? 'frontend/dist' : 'dist';
 const expectedApiBase = process.env.EXPECTED_API_BASE_URL || 'https://pdftr.oligami.workers.dev';
 const testTurnstileKey = '1x00000000000000000000AA';
+const productionTurnstileKey = /\b0x4[A-Za-z0-9_-]{21}\b/;
 
 function collectFiles(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -31,4 +32,14 @@ if (contents.some((text) => text.includes(testTurnstileKey))) {
   process.exit(1);
 }
 
-console.log(`SUCCESS: production runtime config points to ${expectedApiBase} and does not use the Turnstile test key.`);
+if (!contents.some((text) => productionTurnstileKey.test(text))) {
+  console.error('ERROR: a production Cloudflare Turnstile site key is missing from the built frontend.');
+  process.exit(1);
+}
+
+if (contents.some((text) => text.includes('Turnstile configuration is missing.'))) {
+  console.error('ERROR: production frontend still contains the missing Turnstile configuration branch.');
+  process.exit(1);
+}
+
+console.log(`SUCCESS: production runtime config points to ${expectedApiBase} and includes a live-format Turnstile site key.`);
