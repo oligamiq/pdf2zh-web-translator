@@ -319,3 +319,48 @@ Evidence:
 - Rust 12/12 geometry and 1/1 glossary integrated tests passed
 - full product suite 88/88 passed with candidate source overlays
 - require built-image and real-model revalidation before production.
+
+## Footnote layout overlap and ghost English fragments (2026-12-11)
+
+The IEEE metal-barrier WPT paper (DOI 10.1109/TIE.2018.2849991,
+private 11-page source, page 1) exposed a different defect from the
+December 3 Latin-ligature formula-classification regression. The native
+production-image debug IR proved that the text was intact at `create_il`,
+but `layout_generator` produced two overlapping regions:
+
+- `plain text` id16, x36..291 and y102..131;
+- `fallback_line` id121, x46.2..288.6 and y94.6..102.7.
+
+The default region priority selected the higher-ranked `plain text`
+for 14 glyphs that overlapped it by only 1.9–8.9% while the true
+`fallback_line` contained 100% of each glyph. `paragraph_finder`
+therefore split a single English footnote line into 21 alternating
+segments; later model requests were fragmented and the Japanese PDF
+retained English characters. No glyphs were formulas in this case.
+
+The additive, SHA-256-pinned
+`babeldoc-0.7.1-grazing-fallback-layout.patch` is applied **after**
+the existing inline-image math, Latin ligature, and Japanese CMap/glossary
+patches. It changes only the **default** layout selection when the
+winning `plain text` has <10% glyph coverage and a `fallback_line`
+covers >=90%, with a guard preserving substantial formula, figure,
+image and table ownership. User-provided explicit priorities are never
+overridden. The existing math/ligature/CMap patch files are unchanged.
+
+Regression evidence in a separate private test workspace:
+- Real original source text intact; actual Japanese mono and bilingual
+  output both fail English-fragment assertions before the fix (RED).
+- Rust targeted `pdftr_fallback_line_boundary.rs` ran RED (2 intentional
+  failures/7), then GREEN (7/7).
+- Existing `pdftr_image_formula_bounds.rs` 3/3 GREEN.
+- The read-only real-page layout policy simulation predicts exactly 14
+  owner changes out of 5,416 source glyphs, none outside that footnote.
+  This simulation is not a substitute for a newly translated PDF.
+- `test_release_image_parity_contract.py` fails when the new patch is
+  missing and passes after Dockerfile integration; all prior patch
+  hashes remain pinned.
+
+Do not commit the privately provided IEEE PDF, requeue the historical
+user job, or deploy this fix before the new image has passed the real
+PDF native/visual regressions, protected quality checks and the host
+paired-sidecar safety gates.

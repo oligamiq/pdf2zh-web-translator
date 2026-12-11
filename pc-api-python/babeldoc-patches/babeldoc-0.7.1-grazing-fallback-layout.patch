@@ -1,0 +1,166 @@
+diff --git a/rust/p2_stages/src/shared/layout_helper.rs b/rust/p2_stages/src/shared/layout_helper.rs
+index 47e7064..bd0974d 100644
+--- a/rust/p2_stages/src/shared/layout_helper.rs
++++ b/rust/p2_stages/src/shared/layout_helper.rs
+@@ -388,6 +388,45 @@ pub fn get_character_layout_with_options(
+         }
+     }
+     matching.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
++    // A lower-footnote fallback can cover an entire character while a nearby
++    // higher-priority plain-text region merely grazes its ascender (<10%).
++    // Picking the graze makes paragraph_finder alternate layouts *inside a
++    // single word*, leaving untranslated English glyph fragments. Keep all
++    // existing priorities except this tightly bounded, default-only case.
++    if layout_priority.is_none() {
++        if let Some((_, selected_coverage, selected)) = matching.first() {
++            if selected.name.as_deref() == Some("plain text") && *selected_coverage < 0.10 {
++                // Never reassign substantial formula/table/figure ownership.
++                // In particular, preserve the existing image/math and ligature
++                // protections; this is not a formula-classification change.
++                let protected_structure = matching.iter().any(|(_, coverage, candidate)| {
++                    *coverage >= 0.50
++                        && matches!(
++                            candidate.name.as_deref(),
++                            Some(
++                                "formula"
++                                    | "isolate_formula"
++                                    | "formula_hybrid"
++                                    | "figure"
++                                    | "image"
++                                    | "table"
++                                    | "table_cell"
++                                    | "table_cell_hybrid"
++                            )
++                        )
++                });
++                if !protected_structure {
++                    if let Some((_, _, fallback)) =
++                        matching.iter().find(|(_, coverage, candidate)| {
++                            *coverage >= 0.90 && candidate.name.as_deref() == Some("fallback_line")
++                        })
++                    {
++                        return Ok(Some(fallback.clone()));
++                    }
++                }
++            }
++        }
++    }
+     Ok(matching.into_iter().next().map(|entry| entry.2))
+ }
+ 
+diff --git a/rust/p2_stages/tests/pdftr_fallback_line_boundary.rs b/rust/p2_stages/tests/pdftr_fallback_line_boundary.rs
+new file mode 100644
+index 0000000..76a2204
+--- /dev/null
++++ b/rust/p2_stages/tests/pdftr_fallback_line_boundary.rs
+@@ -0,0 +1,110 @@
++//! Regression for the IEEE footnote whose overlapping layout boxes split prose.
++//! The numbers are grounded in create_il / layout_generator debug IR.
++use babeldoc_p2_stages::il_types as il;
++use babeldoc_p2_stages::shared::layout_helper::{
++    BboxMode, LayoutIndex, get_character_layout, get_character_layout_with_options,
++};
++
++fn bbox(x: f64, y: f64, x2: f64, y2: f64) -> il::Box {
++    il::Box {
++        x: Some(x),
++        y: Some(y),
++        x2: Some(x2),
++        y2: Some(y2),
++    }
++}
++
++fn visual_char(text: &str, x: f64, y: f64, x2: f64, y2: f64) -> il::PdfCharacter {
++    il::PdfCharacter {
++        char_unicode: Some(text.into()),
++        visual_bbox: Some(Box::new(il::VisualBbox {
++            r#box: Some(Box::new(bbox(x, y, x2, y2))),
++            ..Default::default()
++        })),
++        ..Default::default()
++    }
++}
++fn layout(id: i64, name: &str, x: f64, y: f64, x2: f64, y2: f64) -> il::PageLayout {
++    il::PageLayout {
++        id: Some(id),
++        class_name: Some(name.into()),
++        r#box: Some(Box::new(bbox(x, y, x2, y2))),
++        ..Default::default()
++    }
++}
++fn overlapping_boxes() -> Vec<il::PageLayout> {
++    vec![
++        layout(16, "plain text", 36.0, 102.0, 291.0, 131.0),
++        layout(121, "fallback_line", 46.2, 94.6, 288.6, 102.7),
++    ]
++}
++fn choose(character: &il::PdfCharacter, layouts: &[il::PageLayout]) -> String {
++    let (index, map) = LayoutIndex::build(layouts).unwrap();
++    get_character_layout(character, &index, &map)
++        .unwrap()
++        .unwrap()
++        .name
++        .unwrap()
++}
++
++#[test]
++fn negligible_plain_text_graze_must_not_split_fallback_sentence() {
++    let c = visual_char("l", 56.59859646, 96.39, 57.29996526, 102.108);
++    assert_eq!(choose(&c, &overlapping_boxes()), "fallback_line");
++}
++
++#[test]
++fn ligature_graze_follows_sentence_without_changing_its_glyph() {
++    let c = visual_char("ﬁ", 173.49206811, 94.74, 177.47711811, 102.71);
++    assert_eq!(choose(&c, &overlapping_boxes()), "fallback_line");
++    assert_eq!(c.char_unicode.as_deref(), Some("ﬁ"));
++}
++
++#[test]
++fn genuine_plain_text_ownership_is_not_overridden() {
++    let c = visual_char("T", 60.0, 100.0, 64.0, 106.0);
++    assert_eq!(choose(&c, &overlapping_boxes()), "plain text");
++}
++
++#[test]
++fn standalone_plain_text_without_fallback_remains_plain() {
++    let c = visual_char("T", 60.0, 102.5, 64.0, 106.0);
++    assert_eq!(choose(&c, &overlapping_boxes()[..1]), "plain text");
++}
++
++#[test]
++fn real_formula_protection_is_not_overridden_by_fallback() {
++    let c = visual_char("x", 60.0, 96.39, 64.0, 102.11);
++    let mut layouts = overlapping_boxes();
++    layouts.push(layout(33, "formula", 59.0, 95.0, 65.0, 103.0));
++    // The old classifier gives plain text priority over formula; this
++    // regression must not change its selected owner merely because a fallback
++    // spans the same glyph. Formula state is separately established later.
++    assert_eq!(choose(&c, &layouts), "plain text");
++}
++
++#[test]
++fn high_priority_figure_caption_stays_protected() {
++    let c = visual_char("x", 60.0, 96.39, 64.0, 102.11);
++    for label in ["figure_caption", "table_caption"] {
++        let mut layouts = overlapping_boxes();
++        layouts.push(layout(33, label, 59.0, 95.0, 65.0, 103.0));
++        assert_eq!(choose(&c, &layouts), label);
++    }
++}
++
++#[test]
++fn callers_with_explicit_layout_priority_still_get_what_they_requested() {
++    let c = visual_char("l", 56.59859646, 96.39, 57.29996526, 102.108);
++    let (index, map) = LayoutIndex::build(&overlapping_boxes()).unwrap();
++    let result = get_character_layout_with_options(
++        &c,
++        &index,
++        &map,
++        Some(&["plain text", "fallback_line"]),
++        BboxMode::Auto,
++    )
++    .unwrap()
++    .unwrap();
++    assert_eq!(result.name.as_deref(), Some("plain text"));
++}
