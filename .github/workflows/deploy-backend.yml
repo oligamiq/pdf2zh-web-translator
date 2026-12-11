@@ -1,4 +1,8 @@
-name: Deploy Backend
+# Deliberately fail closed: this old workflow only retagged GHCR and waited
+# for Watchtower, but the production PC API is pinned and its port-forward
+# sidecar must be recreated together with the PC API. Calling this would either
+# time out or break the public backend path. See the host-managed release runbook.
+name: Legacy Watchtower Backend Deployment (Disabled)
 
 on:
   workflow_call:
@@ -15,98 +19,13 @@ on:
 
 permissions:
   contents: read
-  packages: write
-
-concurrency:
-  group: production-backend-deploy
-  cancel-in-progress: false
 
 jobs:
-  wait-for-deployment:
+  refuse-unsafe-rollout:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
     steps:
-      - name: Install crane
+      - name: Refuse unsupported Watchtower rollout
         run: |
-          set -euo pipefail
-
-          curl \
-            --fail \
-            --silent \
-            --show-error \
-            --location \
-            "https://github.com/google/go-containerregistry/releases/download/v0.19.1/go-containerregistry_Linux_x86_64.tar.gz" |
-            tar -xz crane
-
-      - name: Authenticate to GHCR
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          ./crane auth login \
-            ghcr.io \
-            -u "${{ github.actor }}" \
-            -p "$GHCR_TOKEN"
-
-      - name: Tag candidate as production
-        run: |
-          set -euo pipefail
-
-          ./crane tag \
-            "${{ inputs.image_ref }}@${{ inputs.image_digest }}" \
-            production
-
-      - name: Wait for production deployment
-        run: |
-          set -euo pipefail
-
-          worker_url="https://pdftr.oligami.workers.dev"
-          expected_sha="${{ inputs.git_sha }}"
-          max_retries=60
-
-          echo "Waiting for production Backend SHA: $expected_sha"
-
-          for retry_count in $(seq 1 "$max_retries"); do
-            health_json="$(
-              curl \
-                --fail \
-                --silent \
-                --show-error \
-                --max-time 5 \
-                "$worker_url/health/pc-api" \
-                2>/dev/null ||
-                printf '{}'
-            )"
-
-            reported_sha="$(
-              printf '%s' "$health_json" |
-                jq -r '.git_sha // "unknown"' 2>/dev/null ||
-                printf 'unknown'
-            )"
-
-            status="$(
-              printf '%s' "$health_json" |
-                jq -r '.status // "unknown"' 2>/dev/null ||
-                printf 'unknown'
-            )"
-
-            printf \
-              'Attempt %s/%s: git_sha=%s status=%s\n' \
-              "$retry_count" \
-              "$max_retries" \
-              "$reported_sha" \
-              "$status"
-
-            if [ "$reported_sha" = "$expected_sha" ] &&
-               { [ "$status" = "online" ] || [ "$status" = "ok" ]; }; then
-              echo "Production Backend is running the expected SHA."
-              exit 0
-            fi
-
-            sleep 10
-          done
-
-          echo "::error::Timed out waiting for the expected production Backend SHA."
+          echo '::error::Watchtower deployment is disabled: the production PC API is pinned and its network-namespace sidecar requires a coupled rollout.'
+          echo 'Use docs/operations/pinned-production-release-policy.md for host-managed, verified deployment.'
           exit 1
