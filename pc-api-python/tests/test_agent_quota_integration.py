@@ -414,7 +414,7 @@ class AgentQuotaFlowTests(unittest.IsolatedAsyncioTestCase):
                                   ("SYNTHETIC PRIVATE RESTORABLE STRING",)).fetchone()[0]
                 self.assertEqual(n,1,"recovered attempt must restore archived translation before engine starts")
                 yield {"type":"finish","overall_progress":100,"phase":"completed"}
-            with patch.object(main,"ENGINE_CACHE_DB",db),patch.object(main,"JOB_CACHE_ARCHIVE_DIR",store),                 patch.object(main,"OUTPUT_DIR",str(root)),patch.object(main,"LOG_DIR",str(root)),                 patch.object(main,"WAKE_EVENT",asyncio.Event()),                 patch.object(main,"do_translate_async_stream",translation_stream),                 patch.object(main.httpx,"AsyncClient",MockClient),                 patch.dict(os.environ,{"WORKER_API_BASE_URL":"https://worker.example",
+            with patch.object(main,"ENGINE_CACHE_DB",db),patch.object(main,"JOB_CACHE_ARCHIVE_DIR",store),                 patch.object(main,"OUTPUT_DIR",str(root)),patch.object(main,"LOG_DIR",str(root)),                 patch.object(main,"WAKE_EVENT",asyncio.Event()),                 patch.object(main,"do_translate_async_stream",translation_stream),                 patch.object(main,"validate_translation_language",return_value=None),                 patch.object(main.httpx,"AsyncClient",MockClient),                 patch.dict(os.environ,{"WORKER_API_BASE_URL":"https://worker.example",
                                        "AGENT_TOKEN":"synthetic-agent-token",
                                        "PDFTR_TRANSLATION_CACHE_KEY_HEX":key}):
                 task=asyncio.create_task(main.agent_loop())

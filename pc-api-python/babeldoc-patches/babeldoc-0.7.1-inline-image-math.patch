@@ -1,0 +1,693 @@
+diff --git a/rust/p2_stages/src/shared/formula_helper.rs b/rust/p2_stages/src/shared/formula_helper.rs
+index 6050e92..b2d264c 100644
+--- a/rust/p2_stages/src/shared/formula_helper.rs
++++ b/rust/p2_stages/src/shared/formula_helper.rs
+@@ -276,7 +276,63 @@ fn base64_decode_python_tolerant(input: &str) -> Result<Vec<u8>, FormulaHelperEr
+ 
+ pub fn update_formula_data(formula: &mut PdfFormula) -> Result<(), FormulaHelperError> {
+     if formula.pdf_character.is_empty() {
+-        return Err(FormulaHelperError::EmptyCharacterList);
++        // Images and vector paths are mathematical glyphs in some source PDFs.
++        // A formula without text still needs an actual bounding box.
++        let graphics = formula
++            .pdf_form
++            .iter()
++            .filter_map(|item| item.as_ref().r#box.as_deref())
++            .chain(
++                formula
++                    .pdf_curve
++                    .iter()
++                    .filter_map(|item| item.as_ref().r#box.as_deref()),
++            );
++        let (mut min_x, mut min_y, mut max_x, mut max_y) = (
++            f64::INFINITY,
++            f64::INFINITY,
++            f64::NEG_INFINITY,
++            f64::NEG_INFINITY,
++        );
++        let mut found = false;
++        for bounds in graphics {
++            let x = bounds
++                .x
++                .ok_or(FormulaHelperError::MissingCoordinate("graphic.box.x"))?;
++            let y = bounds
++                .y
++                .ok_or(FormulaHelperError::MissingCoordinate("graphic.box.y"))?;
++            let x2 = bounds
++                .x2
++                .ok_or(FormulaHelperError::MissingCoordinate("graphic.box.x2"))?;
++            let y2 = bounds
++                .y2
++                .ok_or(FormulaHelperError::MissingCoordinate("graphic.box.y2"))?;
++            min_x = min_x.min(x);
++            min_y = min_y.min(y);
++            max_x = max_x.max(x2);
++            max_y = max_y.max(y2);
++            found = true;
++        }
++        if !found {
++            return Err(FormulaHelperError::EmptyCharacterList);
++        }
++        formula.r#box = Some(Box::new(crate::il_types::Box {
++            x: Some(min_x),
++            y: Some(min_y),
++            x2: Some(max_x),
++            y2: Some(max_y),
++        }));
++        for offset in [
++            &mut formula.x_offset,
++            &mut formula.y_offset,
++            &mut formula.x_advance,
++        ] {
++            if offset.is_none() {
++                *offset = Some(0.0);
++            }
++        }
++        return Ok(());
+     }
+     let mut xs = Vec::with_capacity(formula.pdf_character.len());
+     let mut ys = Vec::with_capacity(formula.pdf_character.len());
+diff --git a/rust/p2_stages/src/stages/inline_form_anchors.rs b/rust/p2_stages/src/stages/inline_form_anchors.rs
+new file mode 100644
+index 0000000..8e568ac
+--- /dev/null
++++ b/rust/p2_stages/src/stages/inline_form_anchors.rs
+@@ -0,0 +1,261 @@
++//! Conservative source-layout matching for image glyphs within native-text lines.
++//! No document mutation happens in this module.
++
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub(crate) struct Rect {
++    pub x: f64,
++    pub y: f64,
++    pub x2: f64,
++    pub y2: f64,
++}
++impl Rect {
++    pub fn mid_x(self) -> f64 {
++        (self.x + self.x2) * 0.5
++    }
++    pub fn mid_y(self) -> f64 {
++        (self.y + self.y2) * 0.5
++    }
++    pub fn is_valid(self) -> bool {
++        [self.x, self.y, self.x2, self.y2]
++            .iter()
++            .all(|v| v.is_finite())
++            && self.x2 > self.x
++            && self.y2 > self.y
++    }
++}
++
++#[derive(Debug, Clone)]
++pub(crate) struct Character {
++    pub rect: Rect,
++    pub printable: bool,
++}
++
++#[derive(Debug, Clone)]
++pub(crate) struct Line {
++    pub paragraph_index: usize,
++    pub composition_index: usize,
++    pub characters: Vec<Character>,
++}
++
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct Image {
++    pub form_index: usize,
++    pub rect: Rect,
++    pub is_image: bool,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
++pub(crate) struct Anchor {
++    pub paragraph_index: usize,
++    pub composition_index: usize,
++    pub insert_before: usize,
++    pub form_index: usize,
++}
++
++/// Map a source formula's whole bounding rectangle to a typeset baseline.
++/// Internal glyph/curve/image offsets remain relative to the same origin.
++pub(crate) fn relocate_bounds(
++    source: Rect,
++    x: f64,
++    y: f64,
++    scale: f64,
++    x_offset: f64,
++    y_offset: f64,
++) -> Rect {
++    Rect {
++        x: x + x_offset * scale,
++        y: y + y_offset * scale,
++        x2: x + (source.x2 - source.x + x_offset) * scale,
++        y2: y + (source.y2 - source.y + y_offset) * scale,
++    }
++}
++
++/// Bind each small image glyph to just one ordinary-text source line and a
++/// stable insertion gap between its printable characters. Standalone equation
++/// images and figures remain in the page's unmodified graphic layer.
++pub(crate) fn match_anchors(lines: &[Line], forms: &[Image]) -> Vec<Anchor> {
++    const MAX_WIDTH: f64 = 12.0;
++    const MAX_HEIGHT: f64 = 15.0;
++    const MAX_BASELINE_DELTA: f64 = 5.2;
++    const X_MARGIN: f64 = 5.0;
++    let mut result = Vec::new();
++    for form in forms {
++        let b = form.rect;
++        if !form.is_image || !b.is_valid() || b.x2 - b.x > MAX_WIDTH || b.y2 - b.y > MAX_HEIGHT {
++            continue;
++        }
++        let cx = b.mid_x();
++        let cy = b.mid_y();
++        let mut chosen: Option<(f64, Anchor)> = None;
++        for line in lines {
++            let chs = &line.characters;
++            let ordinary = chs
++                .iter()
++                .filter(|c| c.printable && c.rect.is_valid())
++                .collect::<Vec<_>>();
++            if ordinary.len() < 3 {
++                continue;
++            }
++            let valid = chs.iter().filter(|c| c.rect.is_valid()).collect::<Vec<_>>();
++            if valid.is_empty() {
++                continue;
++            }
++            let line_y = valid.iter().map(|c| c.rect.mid_y()).sum::<f64>() / valid.len() as f64;
++            let dy = (cy - line_y).abs();
++            if dy > MAX_BASELINE_DELTA {
++                continue;
++            }
++            let left = valid.iter().map(|c| c.rect.x).fold(f64::INFINITY, f64::min);
++            let right = valid
++                .iter()
++                .map(|c| c.rect.x2)
++                .fold(f64::NEG_INFINITY, f64::max);
++            if cx < left - X_MARGIN || cx > right + X_MARGIN {
++                continue;
++            }
++            if ordinary
++                .iter()
++                .any(|c| c.rect.x + 0.2 < cx && cx < c.rect.x2 - 0.2)
++            {
++                continue;
++            }
++            let insert_before = chs
++                .iter()
++                .enumerate()
++                .filter(|(_, c)| c.printable && c.rect.is_valid() && c.rect.x2 <= cx + 1.0)
++                .map(|(i, _)| i + 1)
++                .max()
++                .unwrap_or_default();
++            let anchor = Anchor {
++                paragraph_index: line.paragraph_index,
++                composition_index: line.composition_index,
++                insert_before,
++                form_index: form.form_index,
++            };
++            if chosen.as_ref().is_none_or(|(previous, _)| dy < *previous) {
++                chosen = Some((dy, anchor));
++            }
++        }
++        if let Some((_, anchor)) = chosen {
++            result.push(anchor);
++        }
++    }
++    result.sort_unstable();
++    result
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn r(x: f64, y: f64, x2: f64, y2: f64) -> Rect {
++        Rect { x, y, x2, y2 }
++    }
++    fn c(x: f64, x2: f64, text: bool) -> Character {
++        Character {
++            rect: r(x, 100.0, x2, 108.0),
++            printable: text,
++        }
++    }
++    fn line(chars: Vec<Character>) -> Line {
++        Line {
++            paragraph_index: 5,
++            composition_index: 0,
++            characters: chars,
++        }
++    }
++    fn image(id: usize, x: f64, x2: f64) -> Image {
++        Image {
++            form_index: id,
++            rect: r(x, 100.0, x2, 108.0),
++            is_image: true,
++        }
++    }
++
++    #[test]
++    fn image_formula_group_translates_and_scales_without_scattering() {
++        let original = r(30.0, 40.0, 80.0, 60.0);
++        let moved = relocate_bounds(original, 100.0, 200.0, 0.5, 2.0, -4.0);
++        assert_eq!(moved, r(101.0, 198.0, 126.0, 208.0));
++    }
++
++    #[test]
++    fn anchors_two_image_runs_to_distinct_text_gaps() {
++        let lines = [line(vec![
++            c(10.0, 14.0, true),
++            c(14.0, 17.0, true),
++            c(17.0, 26.0, false),
++            c(50.0, 53.0, true),
++            c(53.0, 55.0, false),
++            c(82.0, 86.0, true),
++        ])];
++        let forms = [
++            image(0, 18.0, 23.0),
++            image(1, 24.0, 29.0),
++            image(2, 39.0, 45.0),
++            image(3, 56.0, 60.0),
++            image(4, 65.0, 70.0),
++        ];
++        let got = match_anchors(&lines, &forms);
++        let slots: Vec<(usize, usize)> = got
++            .iter()
++            .map(|v| (v.form_index, v.insert_before))
++            .collect();
++        assert_eq!(slots, [(0, 2), (1, 2), (2, 2), (3, 4), (4, 4)]);
++    }
++
++    #[test]
++    fn rejects_images_outside_text_band_and_unrelated_large_figures() {
++        let lines = [line(vec![
++            c(10.0, 15.0, true),
++            c(40.0, 45.0, true),
++            c(48.0, 52.0, true),
++        ])];
++        let forms = [
++            Image {
++                rect: r(16.0, 82.0, 21.0, 88.0),
++                ..image(0, 16.0, 21.0)
++            },
++            Image {
++                rect: r(16.0, 100.0, 46.0, 130.0),
++                ..image(1, 16.0, 21.0)
++            },
++            Image {
++                is_image: false,
++                ..image(2, 16.0, 21.0)
++            },
++        ];
++        assert!(match_anchors(&lines, &forms).is_empty());
++    }
++
++    #[test]
++    fn does_not_anchor_images_overlaid_on_existing_letters() {
++        let lines = [line(vec![
++            c(10.0, 20.0, true),
++            c(40.0, 50.0, true),
++            c(52.0, 56.0, true),
++        ])];
++        assert!(match_anchors(&lines, &[image(0, 12.0, 17.0)]).is_empty());
++    }
++
++    #[test]
++    fn chooses_nearest_physical_line_once() {
++        let first = line(vec![
++            c(10.0, 15.0, true),
++            c(40.0, 45.0, true),
++            c(48.0, 52.0, true),
++        ]);
++        let mut second = first.clone();
++        second.composition_index = 1;
++        for ch in &mut second.characters {
++            ch.rect.y -= 12.0;
++            ch.rect.y2 -= 12.0;
++        }
++        let forms = [Image {
++            rect: r(19.0, 90.5, 23.0, 98.5),
++            ..image(7, 19.0, 23.0)
++        }];
++        let got = match_anchors(&[first, second], &forms);
++        assert_eq!(got.len(), 1);
++        assert_eq!(got[0].composition_index, 1);
++    }
++}
+diff --git a/rust/p2_stages/src/stages/mod.rs b/rust/p2_stages/src/stages/mod.rs
+index e593ea9..d63b896 100644
+--- a/rust/p2_stages/src/stages/mod.rs
++++ b/rust/p2_stages/src/stages/mod.rs
+@@ -1,6 +1,7 @@
+ pub mod add_debug_information;
+ pub mod cid_char;
+ pub mod detect_scanned_file;
++mod inline_form_anchors;
+ pub mod layout_parser;
+ pub mod paragraph_finder;
+ pub mod paragraph_finder_inputs;
+diff --git a/rust/p2_stages/src/stages/styles_and_formulas.rs b/rust/p2_stages/src/stages/styles_and_formulas.rs
+index ddf7839..09ef5ea 100644
+--- a/rust/p2_stages/src/stages/styles_and_formulas.rs
++++ b/rust/p2_stages/src/stages/styles_and_formulas.rs
+@@ -1,4 +1,8 @@
+ //! Serial formula/style classification on the M tree.
++use super::inline_form_anchors::{
++    Character as AnchorCharacter, Image as AnchorImage, Line as AnchorLine, Rect as AnchorRect,
++    match_anchors,
++};
+ use super::styles_and_formulas_config::StylesAndFormulasConfig;
+ use super::tree_metrics::*;
+ use crate::shared::formula_helper as fh;
+@@ -1000,6 +1004,176 @@ fn style_group(
+     }
+     .into_value())
+ }
++fn anchor_rect(b: &IlBox) -> AnchorRect {
++    AnchorRect {
++        x: b.x.unwrap_or(f64::NAN),
++        y: b.y.unwrap_or(f64::NAN),
++        x2: b.x2.unwrap_or(f64::NAN),
++        y2: b.y2.unwrap_or(f64::NAN),
++    }
++}
++
++/// Embed source image-glyph runs in the same paragraph composition stream as
++/// the surrounding native text. Moving the whole paragraph must also move
++/// those image glyphs; figures and freestanding display math remain untouched.
++///
++/// This runs AFTER ordinary formula classification and BEFORE character/style
++/// runs are flattened, when original per-character source coordinates remain.
++fn anchor_inline_image_forms(page: &Page, v: &mut View<'_>) -> Result<(), StageError> {
++    let mut lines = Vec::<AnchorLine>::new();
++    for pi in 0..page.pdf_paragraph_len(v)? {
++        let p = page.pdf_paragraph_at(v, pi)?;
++        let text = p.unicode(v)?.as_deref().unwrap_or_default();
++        if text.len() < 18
++            || [
++                "fallback_line",
++                "formula_caption",
++                "plain text",
++                "isolate_formula",
++                "abandon",
++                "figure",
++                "figure_caption",
++            ]
++            .contains(&text)
++        {
++            continue;
++        }
++        for ci in 0..p.pdf_paragraph_composition_len(v)? {
++            let c = p.pdf_paragraph_composition_at(v, ci)?;
++            let Some(line) = c.pdf_line(v)? else { continue };
++            let mut characters = Vec::new();
++            for ix in 0..line.pdf_character_len(v)? {
++                let ch = line.pdf_character_at(v, ix)?;
++                let b = ch.r#box(v)?.map(|b| box_read(&b, v)).transpose()?;
++                let rect = b.as_ref().map(anchor_rect).unwrap_or(AnchorRect {
++                    x: 0.0,
++                    y: 0.0,
++                    x2: 0.0,
++                    y2: 0.0,
++                });
++                let printable = ch
++                    .char_unicode(v)?
++                    .as_deref()
++                    .is_some_and(|s| !s.trim().is_empty());
++                characters.push(AnchorCharacter { rect, printable });
++            }
++            if !characters.is_empty() {
++                lines.push(AnchorLine {
++                    paragraph_index: pi,
++                    composition_index: ci,
++                    characters,
++                });
++            }
++        }
++    }
++    if lines.is_empty() {
++        return Ok(());
++    }
++    let mut images = Vec::<AnchorImage>::new();
++    for i in 0..page.pdf_form_len(v)? {
++        let form = page.pdf_form_at(v, i)?;
++        let b = form.r#box(v)?.map(|b| box_read(&b, v)).transpose()?;
++        let Some(b) = b else { continue };
++        images.push(AnchorImage {
++            form_index: i,
++            rect: anchor_rect(&b),
++            is_image: form.form_type(v)?.as_deref() == Some("image"),
++        });
++    }
++    let anchors = match_anchors(&lines, &images);
++    if anchors.is_empty() {
++        return Ok(());
++    }
++
++    let mut by_composition = BTreeMap::<(usize, usize), BTreeMap<usize, Vec<usize>>>::new();
++    let mut attached = BTreeSet::new();
++    for a in &anchors {
++        by_composition
++            .entry((a.paragraph_index, a.composition_index))
++            .or_default()
++            .entry(a.insert_before)
++            .or_default()
++            .push(a.form_index);
++        attached.insert(a.form_index);
++    }
++    for pi in 0..page.pdf_paragraph_len(v)? {
++        if !by_composition.keys().any(|(paragraph, _)| *paragraph == pi) {
++            continue;
++        }
++        let p = page.pdf_paragraph_at(v, pi)?;
++        let mut output = Vec::new();
++        for ci in 0..p.pdf_paragraph_composition_len(v)? {
++            let comp = p.pdf_paragraph_composition_at(v, ci)?;
++            let Some(slots) = by_composition.get(&(pi, ci)) else {
++                output.push(comp.share(v)?);
++                continue;
++            };
++            let line = need(comp.pdf_line(v)?, "anchor image requires line")?;
++            let mut segment = Vec::<C>::new();
++            for ix in 0..=line.pdf_character_len(v)? {
++                if let Some(ids) = slots.get(&ix) {
++                    if !segment.is_empty() {
++                        output.push(new_composition(&segment, false, None, None, v)?);
++                        segment.clear();
++                    }
++                    let mut image_values = Vec::with_capacity(ids.len());
++                    let mut boxes = Vec::with_capacity(ids.len());
++                    for &id in ids {
++                        let form = page.pdf_form_at(v, id)?;
++                        boxes.push(box_read(
++                            &need(form.r#box(v)?, "inline form has no box")?,
++                            v,
++                        )?);
++                        image_values.push(form.share(v)?);
++                    }
++                    output.push(
++                        ir::PdfParagraphCompositionInit {
++                            pdf_formula: Some(
++                                ir::PdfFormulaInit {
++                                    r#box: Some(box_value(union(&boxes)?)),
++                                    pdf_form: image_values,
++                                    pdf_character: vec![],
++                                    x_offset: Some(0.0),
++                                    y_offset: Some(0.0),
++                                    x_advance: Some(0.0),
++                                    line_id: Some(ci as i64),
++                                    is_corner_mark: Some(false),
++                                    ..Default::default()
++                                }
++                                .into_value(),
++                            ),
++                            ..Default::default()
++                        }
++                        .into_value(),
++                    );
++                }
++                if ix < line.pdf_character_len(v)? {
++                    segment.push(line.pdf_character_at(v, ix)?.retain(v)?);
++                }
++            }
++            if !segment.is_empty() {
++                output.push(new_composition(&segment, false, None, None, v)?);
++            }
++        }
++        p.set_pdf_paragraph_composition(v, output)?;
++    }
++
++    let mut remaining = Vec::with_capacity(page.pdf_form_len(v)? - attached.len());
++    for i in 0..page.pdf_form_len(v)? {
++        if !attached.contains(&i) {
++            remaining.push(page.pdf_form_at(v, i)?.share(v)?);
++        }
++    }
++    page.set_pdf_form(v, remaining)?;
++    debug!(
++        target: LOG_TARGET,
++        "source image-glyph anchors: {} glyph images, {} paragraph slots",
++        anchors.len(),
++        by_composition.values().map(|s| s.len()).sum::<usize>()
++    );
++    Ok(())
++}
++
+ fn styles(page: &Page, v: &mut View<'_>) -> Result<(), StageError> {
+     for child_index in 0..page.pdf_paragraph_len(v)? {
+         let p = page.pdf_paragraph_at(v, child_index)?;
+@@ -1178,6 +1352,9 @@ pub fn process(
+             offsets(&page, &mut v)?;
+         }
+         update_all(&page, &mut v)?;
++        if !config.ocr_workaround {
++            anchor_inline_image_forms(&page, &mut v)?;
++        }
+         styles(&page, &mut v)?;
+         context.report_progress(1, Some(total))?;
+     }
+diff --git a/rust/p2_stages/src/stages/typesetting.rs b/rust/p2_stages/src/stages/typesetting.rs
+index a5e51c8..a3c75e4 100644
+--- a/rust/p2_stages/src/stages/typesetting.rs
++++ b/rust/p2_stages/src/stages/typesetting.rs
+@@ -1,5 +1,6 @@
+ //! Serial typesetting on M IR. Geometry trials use private numeric caches.
+ //! Document navigation and writes go exclusively through generated access.
++use super::inline_form_anchors::{Rect as AnchorRect, relocate_bounds};
+ use crate::{StageContext, StageError};
+ use babeldoc_font_core::{FontFace, FontMapper, SourceFontStyle};
+ use babeldoc_il_types::schema::Box;
+@@ -225,7 +226,30 @@ fn update_formula_data(f: &mut PdfFormula) -> Result<(), StageError> {
+                 .any(|s| s.is_some_and(|s| c.char_unicode.as_deref() == Some(s)))
+     };
+     if f.pdf_character.is_empty() {
+-        return Err(StageError::failed("min() iterable argument is empty"));
++        // Image/vector glyphs have no text characters, but they still require
++        // a bounding box and an indivisible placement in the paragraph.
++        let (x, y, x2, y2) = bounds(
++            f.pdf_form
++                .iter()
++                .filter_map(|form| form.r#box.as_deref())
++                .chain(
++                    f.pdf_curve
++                        .iter()
++                        .filter_map(|curve| curve.r#box.as_deref()),
++                ),
++        )?;
++        f.r#box = Some(std::boxed::Box::new(Box {
++            x: Some(x),
++            y: Some(y),
++            x2: Some(x2),
++            y2: Some(y2),
++        }));
++        for offset in [&mut f.x_offset, &mut f.y_offset, &mut f.x_advance] {
++            if offset.is_none() {
++                *offset = Some(0.0);
++            }
++        }
++        return Ok(());
+     }
+     let eligible = f.pdf_character.iter().any(|c| !ignored(c));
+     let (mut x, mut y, mut x2, mut y2) = (
+@@ -766,11 +790,30 @@ impl TypesettingUnit {
+                 };
+                 chars.push(nc);
+             }
+-            let (minx, miny, maxx, maxy) = bounds(
+-                chars
+-                    .iter()
+-                    .filter_map(|c| c.visual_bbox.as_deref()?.r#box.as_deref()),
+-            )?;
++            let (minx, miny, maxx, maxy) = if chars.is_empty() {
++                let source = need(f.r#box.as_deref(), "image formula box")?;
++                let (sx, sy, sx2, sy2) = box_coordinates(source)?;
++                let moved = relocate_bounds(
++                    AnchorRect {
++                        x: sx,
++                        y: sy,
++                        x2: sx2,
++                        y2: sy2,
++                    },
++                    x,
++                    y,
++                    scale,
++                    xo,
++                    yo,
++                );
++                (moved.x, moved.y, moved.x2, moved.y2)
++            } else {
++                bounds(
++                    chars
++                        .iter()
++                        .filter_map(|c| c.visual_bbox.as_deref()?.r#box.as_deref()),
++                )?
++            };
+             let mut nf = PdfFormula {
+                 r#box: Some(std::boxed::Box::new(Box {
+                     x: Some(minx),
+diff --git a/rust/p2_stages/tests/pdftr_image_formula_bounds.rs b/rust/p2_stages/tests/pdftr_image_formula_bounds.rs
+new file mode 100644
+index 0000000..5493461
+--- /dev/null
++++ b/rust/p2_stages/tests/pdftr_image_formula_bounds.rs
+@@ -0,0 +1,60 @@
++use babeldoc_p2_stages::il_types::{self as il, Shared};
++use babeldoc_p2_stages::shared::formula_helper::{FormulaHelperError, update_formula_data};
++
++fn bbox(x: f64, y: f64, x2: f64, y2: f64) -> il::Box {
++    il::Box {
++        x: Some(x),
++        y: Some(y),
++        x2: Some(x2),
++        y2: Some(y2),
++    }
++}
++
++#[test]
++fn image_only_inline_math_has_usable_formula_bounds() {
++    let shape = il::PdfForm {
++        r#box: Some(Box::new(bbox(120.0, 300.0, 125.0, 307.0))),
++        ..Default::default()
++    };
++    let mut formula = il::PdfFormula {
++        pdf_form: vec![Shared::new(shape)],
++        ..Default::default()
++    };
++    update_formula_data(&mut formula).unwrap();
++    let found = formula.r#box.unwrap();
++    assert_eq!(
++        (found.x, found.y, found.x2, found.y2),
++        (Some(120.0), Some(300.0), Some(125.0), Some(307.0))
++    );
++}
++
++#[test]
++fn empty_formula_without_text_or_graphics_is_still_rejected() {
++    let mut formula = il::PdfFormula::default();
++    assert_eq!(
++        update_formula_data(&mut formula),
++        Err(FormulaHelperError::EmptyCharacterList)
++    );
++}
++
++#[test]
++fn multiple_image_math_glyphs_define_union_box() {
++    let a = il::PdfForm {
++        r#box: Some(Box::new(bbox(140.0, 200.0, 143.0, 207.0))),
++        ..Default::default()
++    };
++    let b = il::PdfForm {
++        r#box: Some(Box::new(bbox(144.0, 198.0, 148.0, 206.0))),
++        ..Default::default()
++    };
++    let mut formula = il::PdfFormula {
++        pdf_form: vec![Shared::new(a), Shared::new(b)],
++        ..Default::default()
++    };
++    update_formula_data(&mut formula).unwrap();
++    let bb = formula.r#box.unwrap();
++    assert_eq!(
++        (bb.x, bb.y, bb.x2, bb.y2),
++        (Some(140.0), Some(198.0), Some(148.0), Some(207.0))
++    );
++}

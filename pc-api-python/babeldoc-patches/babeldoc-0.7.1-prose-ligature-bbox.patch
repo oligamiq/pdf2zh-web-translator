@@ -1,0 +1,96 @@
+diff --git a/rust/p2_stages/src/stages/styles_and_formulas.rs b/rust/p2_stages/src/stages/styles_and_formulas.rs
+index 09ef5ea..53c73e5 100644
+--- a/rust/p2_stages/src/stages/styles_and_formulas.rs
++++ b/rust/p2_stages/src/stages/styles_and_formulas.rs
+@@ -55,6 +55,71 @@ fn character_boxes(
+ fn has_formula_layout(c: &PdfCharacter) -> bool {
+     c.formula_layout_id.is_some_and(|id| id != 0)
+ }
++
++/// Some PDFs report zero horizontal advance for an ordinary Latin typographic
++/// ligature (e.g. the "ffi" in "efficiency") even though its visual glyph has
++/// nonzero width. The geometry-based formula detector must not classify that
++/// one *textual* glyph as a formula merely because the broken horizontal box
++/// lies to the left of its visual bbox.
++///
++/// This does not modify PDF glyph geometry, normalize mathematical characters,
++/// or override an existing formula/font/layout classification. Require a
++/// neighboring alphabetic character in the same font and size, so isolated
++/// mathematical glyphs remain protected.
++fn prose_latin_ligature_in_line(
++    line: &babeldoc_il_types::PdfLine,
++    index: usize,
++    formula_font_ids: &BTreeSet<String>,
++) -> bool {
++    let Some(character) = line.pdf_character.get(index) else {
++        return false;
++    };
++    if !matches!(
++        character.char_unicode.as_deref(),
++        Some(
++            "\u{fb00}"
++                | "\u{fb01}"
++                | "\u{fb02}"
++                | "\u{fb03}"
++                | "\u{fb04}"
++                | "\u{fb05}"
++                | "\u{fb06}"
++        )
++    ) || has_formula_layout(character)
++    {
++        return false;
++    }
++    let Some(style) = character.pdf_style.as_deref() else {
++        return false;
++    };
++    let Some(font_id) = style.font_id.as_deref() else {
++        return false;
++    };
++    if formula_font_ids.contains(font_id) {
++        return false;
++    }
++    [index.checked_sub(1), Some(index + 1)]
++        .into_iter()
++        .flatten()
++        .filter_map(|neighbor| line.pdf_character.get(neighbor))
++        .any(|neighbor| {
++            let ordinary_latin = neighbor
++                .char_unicode
++                .as_deref()
++                .is_some_and(|text| text.len() == 1 && text.as_bytes()[0].is_ascii_alphabetic());
++            if !ordinary_latin || has_formula_layout(neighbor) {
++                return false;
++            }
++            let Some(neighbor_style) = neighbor.pdf_style.as_deref() else {
++                return false;
++            };
++            neighbor_style.font_id.as_deref() == Some(font_id)
++                && style
++                    .font_size
++                    .zip(neighbor_style.font_size)
++                    .is_some_and(|(a, b)| (a - b).abs() <= 0.1)
++        })
++}
+ fn classify_characters_in_composition(
+     config: &StylesAndFormulasConfig,
+     line: &babeldoc_il_types::PdfLine,
+@@ -107,6 +172,10 @@ fn classify_characters_in_composition(
+         let style = character.pdf_style.as_deref().ok_or_else(|| {
+             StageError::Failed("StylesAndFormulas character has no pdf_style".into())
+         })?;
++        let zero_width_prose_ligature = (actual.2 - actual.0).abs() < 0.001
++            && actual.2 < visual.0
++            && !in_formula_state
++            && prose_latin_ligature_in_line(line, index, formula_font_ids);
+         let mut is_formula = character_formula
+             || style
+                 .font_id
+@@ -115,7 +184,7 @@ fn classify_characters_in_composition(
+             || character.vertical.unwrap_or(false)
+             || (character.char_unicode.is_none() && in_formula_state)
+             || actual.0 > visual.2
+-            || actual.2 < visual.0
++            || (actual.2 < visual.0 && !zero_width_prose_ligature)
+             || actual.1 > visual.3
+             || actual.3 < visual.1;
+         let previous = index.checked_sub(1).map(|idx| &line.pdf_character[idx]);

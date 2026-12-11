@@ -23,6 +23,9 @@ import httpx
 import aiofiles
 
 from pdf2zh_next.high_level import SettingsModel
+from translated_pdf_input import AlreadyTranslatedPDFError, reject_previously_translated_pdf
+from translation_language_quality import validate_translation_language
+from wpt_terminology import glossary_for_translation
 from native_translation_lifecycle import (
     managed_translation_stream as do_translate_async_stream, native_writer_active,
     quota_interruptible_stream, bounded_native_progress_stream, terminate_current_native_children
@@ -388,6 +391,8 @@ async def run_job(job_id: str, llm_settings: dict = None):
                     break
                 with open(log_path, 'a') as f:
                     f.write(f"event: {event}\n")
+        if job_id not in CANCEL_REQUESTED:
+            validate_translation_language(input_path, output_dir, lang_out)
     except Exception as e:
         logger.exception(f"Job {job_id} failed")
         with open(log_path, 'a') as f:
@@ -655,7 +660,11 @@ async def agent_loop():
                         log_path = os.path.join(LOG_DIR, f"{job_id}.log")
                     
                         os.makedirs(output_dir, exist_ok=True)
-                    
+
+                        # Reject inputs already produced by BabelDOC before choosing
+                        # a provider. Preserve a user-visible, actionable error.
+                        reject_previously_translated_pdf(input_path, log_path)
+
                         lang_in = job.get("lang_in", "en")
                         lang_out = job.get("lang_out", "ja")
                         watermark_output_mode = job.get("watermark_output_mode", "no_watermark")
@@ -732,8 +741,16 @@ async def agent_loop():
                                 break
 
                             translate_engine_settings = engine_info["engine_config"]
+                            translation_config = {
+                                "lang_in": lang_in,
+                                "lang_out": lang_out,
+                                "output": output_dir,
+                            }
+                            glossary = glossary_for_translation(input_path, lang_in, lang_out)
+                            if glossary is not None:
+                                translation_config["glossaries"] = str(glossary)
                             settings = SettingsModel(
-                                translation={"lang_in": lang_in, "lang_out": lang_out, "output": output_dir},
+                                translation=translation_config,
                                 pdf={"watermark_output_mode": watermark_output_mode},
                                 translate_engine_settings=translate_engine_settings
                             )
@@ -878,6 +895,10 @@ async def agent_loop():
                                     )
                                 if router_used_val and state.get("consecutive_router_failures", 0) >= 3:
                                     raise RuntimeError("Router exhausted providers repeatedly during translation")
+
+                                # A finish event is not sufficient to publish a
+                                # Japanese PDF: inspect the PDF and glossary first.
+                                validate_translation_language(input_path, output_dir, lang_out)
 
                                 job_success = True
                                 await report_attempt(
@@ -1113,6 +1134,17 @@ async def agent_loop():
                             except Exception as exc:
                                 logger.error("Cache scrub failed for job %s: %s",
                                              job_id, type(exc).__name__)
+                    except AlreadyTranslatedPDFError as e:
+                        logger.info("Job %s rejected: already translated PDF input", job_id)
+                        log_tail.append(str(e))
+                        await report_progress(
+                            percent=0,
+                            phase="failed",
+                            message=str(e),
+                            status="failed",
+                            error_msg=str(e),
+                            log_tail=list(log_tail),
+                        )
                     except Exception as e:
                         import traceback
                         logger.error(f"Agent loop job error: {e}")
