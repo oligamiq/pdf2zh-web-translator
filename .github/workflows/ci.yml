@@ -29,7 +29,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install Python agent test dependencies
-        run: python3 -m pip install --disable-pip-version-check fastapi httpx aiofiles 'cryptography>=43,<47'
+        run: python3 -m pip install --disable-pip-version-check fastapi httpx aiofiles 'cryptography>=43,<47' pymupdf==1.28.2
 
       - name: Check Python Syntax
         run: python3 -m compileall pc-api-python
