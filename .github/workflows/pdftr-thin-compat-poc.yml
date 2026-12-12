@@ -1,0 +1,134 @@
+name: PDFTR thin compatibility experiment (NO deployment)
+
+on:
+  push:
+    branches:
+      - pdftr/experimental-thin-ghost-patch-20261212
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdftr-thin-compat-experiment
+  cancel-in-progress: false
+
+jobs:
+  validate-build-publish-experimental-only:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify experimental packaging test contract
+        run: python3 -m unittest -v tests/test_pdftr_thin_compat_contract.py
+
+      - name: Authenticate GHCR for official immutable source images
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull both official source images into disposable CI runner
+        run: |
+          set -euo pipefail
+          OLD='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:44420d2a7d1313a6fe5677ced74275f761720324bbb3edcaa1867c04f8d40a92'
+          NEW='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:38c133e3055f72d2a060ea116b91d2947cfa146f786bd49bb12a44b0280305ab'
+          docker pull --platform linux/amd64 "$OLD"
+          docker pull --platform linux/amd64 "$NEW"
+
+      - name: Fail closed unless all installed Python package versions match
+        run: |
+          set -euo pipefail
+          OLD='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:44420d2a7d1313a6fe5677ced74275f761720324bbb3edcaa1867c04f8d40a92'
+          NEW='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:38c133e3055f72d2a060ea116b91d2947cfa146f786bd49bb12a44b0280305ab'
+          docker run --rm --network none --entrypoint python3 "$OLD" -B -m pip freeze --disable-pip-version-check | LC_ALL=C sort > /tmp/old-freeze.txt
+          docker run --rm --network none --entrypoint python3 "$NEW" -B -m pip freeze --disable-pip-version-check | LC_ALL=C sort > /tmp/new-freeze.txt
+          diff -u /tmp/old-freeze.txt /tmp/new-freeze.txt
+          echo PYTHON_PACKAGE_VERSIONS_IDENTICAL
+
+      - name: Fail closed unless runtime app and earlier Japanese fixes match
+        run: |
+          set -euo pipefail
+          OLD='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:44420d2a7d1313a6fe5677ced74275f761720324bbb3edcaa1867c04f8d40a92'
+          NEW='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:38c133e3055f72d2a060ea116b91d2947cfa146f786bd49bb12a44b0280305ab'
+          FILES=(
+            /app/main.py
+            /app/native_translation_lifecycle.py
+            /app/router.py
+            /app/quota_defer.py
+            /app/job_cache_archive.py
+            /app/translation_language_quality.py
+            /app/japanese_script_guard.py
+            /app/wpt_terminology.py
+            /app/recovery_policy.py
+            /app/translated_pdf_input.py
+            /usr/local/lib/python3.11/site-packages/babeldoc/format/pdf/document_il/backend/pdf_creater.py
+            /usr/local/lib/python3.11/site-packages/babeldoc/format/pdf/translation_config.py
+          )
+          docker run --rm --network none --entrypoint sha256sum "$OLD" "${FILES[@]}" | LC_ALL=C sort > /tmp/old-files.sha256
+          docker run --rm --network none --entrypoint sha256sum "$NEW" "${FILES[@]}" | LC_ALL=C sort > /tmp/new-files.sha256
+          diff -u /tmp/old-files.sha256 /tmp/new-files.sha256
+          echo PRIOR_APP_AND_JAPANESE_CMAP_GLOSSARY_FILES_IDENTICAL
+
+      - name: Build independent experimental amd64 image
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            --file pc-api-python/Dockerfile.thin-grazing-poc \
+            --tag ghcr.io/oligamiq/pdf2zh-web-translator/pc-api:thin-compat-poc-5a6f215-20261212 \
+            pc-api-python
+
+      - name: Verify official patched Rust binary, old-base layers, and native import
+        run: |
+          set -euo pipefail
+          OLD='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:44420d2a7d1313a6fe5677ced74275f761720324bbb3edcaa1867c04f8d40a92'
+          NEW='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:38c133e3055f72d2a060ea116b91d2947cfa146f786bd49bb12a44b0280305ab'
+          THIN='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api:thin-compat-poc-5a6f215-20261212'
+          BINARY='/usr/local/lib/python3.11/site-packages/babeldoc/_rust_il.abi3.so'
+          docker run --rm --network none --entrypoint sha256sum "$NEW" "$BINARY" > /tmp/new-native.sha256
+          docker run --rm --network none --entrypoint sha256sum "$THIN" "$BINARY" > /tmp/thin-native.sha256
+          diff -u /tmp/new-native.sha256 /tmp/thin-native.sha256
+          grep -F '5ab45ad1dcc4684a90fc304b4e56bf664343b82f6de7e3f768c5247dd093adde' /tmp/thin-native.sha256
+          docker image inspect "$OLD" --format '{{json .RootFS.Layers}}' > /tmp/old-layers.json
+          docker image inspect "$THIN" --format '{{json .RootFS.Layers}}' > /tmp/thin-layers.json
+          python3 - <<'PYTHON'
+          import json
+          old=json.load(open('/tmp/old-layers.json'))
+          thin=json.load(open('/tmp/thin-layers.json'))
+          assert len(thin)==len(old)+1, (len(old),len(thin))
+          assert thin[:len(old)]==old, 'New layer must reuse exact old base'
+          print('THIN_ONE_LAYER_ADDENDUM_REUSES_OLD_BASE',len(old),len(thin))
+          PYTHON
+          docker run --rm --network none --entrypoint python3 "$THIN" -B -c 'from babeldoc import _rust_il; from importlib.metadata import version; assert version("BabelDOC")=="0.7.1"; print("THIN_NATIVE_IMPORT_OK")'
+
+      - name: Verify isolated API startup and expected new semantic git_sha
+        run: |
+          set -euo pipefail
+          THIN='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api:thin-compat-poc-5a6f215-20261212'
+          docker run -d --name pdftr-thin-smoke --network none \
+            -e PC_AGENT_AUTOSTART=false "$THIN"
+          trap 'docker rm -f pdftr-thin-smoke >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 35); do
+            if docker exec pdftr-thin-smoke python3 -B -c '
+          import json,urllib.request
+          d=json.load(urllib.request.urlopen("http://127.0.0.1:8081/internal/healthz",timeout=3))
+          assert d.get("status")=="ok",d
+          assert d.get("git_sha")=="5a6f215fe29865c9c336c2e7eb942b6aab6c6c57",d
+          print("THIN_API_HEALTH_AND_GIT_SHA_VERIFIED",d["git_sha"])
+          '; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs pdftr-thin-smoke
+          exit 1
+
+      - name: Publish ONLY unique experiment image tag after all acceptance checks
+        run: |
+          set -euo pipefail
+          THIN='ghcr.io/oligamiq/pdf2zh-web-translator/pc-api:thin-compat-poc-5a6f215-20261212'
+          docker push "$THIN"
+          docker image inspect "$THIN" --format 'TEST_ONLY_IMAGE_PUSHED {{.Id}}'

@@ -1,0 +1,13 @@
+# Experimental PDFTR ghost-footnote compatibility image; NEVER auto-deploy.
+# Reuse current known-good image layers, copy only official new native Rust
+# layout binary from immutable, already published GHCR image.
+# Publish only after dependency/source parity, native and app-health CI gates.
+ARG OLD_IMAGE=ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:44420d2a7d1313a6fe5677ced74275f761720324bbb3edcaa1867c04f8d40a92
+ARG NEW_IMAGE=ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:38c133e3055f72d2a060ea116b91d2947cfa146f786bd49bb12a44b0280305ab
+
+FROM ${NEW_IMAGE} AS fixed_rust
+FROM ${OLD_IMAGE}
+
+COPY --from=fixed_rust /usr/local/lib/python3.11/site-packages/babeldoc/_rust_il.abi3.so /usr/local/lib/python3.11/site-packages/babeldoc/_rust_il.abi3.so
+ENV GIT_SHA=5a6f215fe29865c9c336c2e7eb942b6aab6c6c57
+LABEL org.opencontainers.image.description="PDFTR ghost-layout experimental thin compatibility variant; private real-PDF QA and deployment not implied"
