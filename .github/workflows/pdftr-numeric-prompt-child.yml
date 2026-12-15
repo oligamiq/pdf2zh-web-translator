@@ -1,0 +1,46 @@
+name: PDFTR Numeric Prompt Immutable Child Build (manual, no deployment)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-child:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject unexpected source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 1896cdb821f7839330f91914241004816f521d9d "$GITHUB_SHA"
+          git show 1896cdb821f7839330f91914241004816f521d9d:pc-api-python/main.py | cmp - pc-api-python/main.py
+          git show 1896cdb821f7839330f91914241004816f521d9d:pc-api-python/numeric_translation_prompt.py | cmp - pc-api-python/numeric_translation_prompt.py
+          python3 -m unittest discover -s pc-api-python/tests -p test_numeric_translation_prompt.py -q
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push only the AMD64 child image
+        id: child
+        uses: docker/build-push-action@v5
+        with:
+          context: ./pc-api-python
+          file: ./pc-api-python/Dockerfile.numeric-prompt-child
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ghcr.io/oligamiq/pdf2zh-web-translator/pc-api:pdftr-decimal-prompt-1896cdb-manual
+      - name: Print immutable child digest
+        env:
+          DIGEST: ${{ steps.child.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" == sha256:* ]]
+          echo "Immutable candidate ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@$DIGEST"
+          echo "No production deployment was attempted." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pinned image digest: $DIGEST" >> "$GITHUB_STEP_SUMMARY"

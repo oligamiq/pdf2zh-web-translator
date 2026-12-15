@@ -25,6 +25,7 @@ import aiofiles
 from pdf2zh_next.high_level import SettingsModel
 from translated_pdf_input import AlreadyTranslatedPDFError, reject_previously_translated_pdf
 from translation_language_quality import validate_translation_language
+from numeric_translation_prompt import with_numeric_fidelity_prompt
 from wpt_terminology import glossary_for_translation
 from native_translation_lifecycle import (
     managed_translation_stream as do_translate_async_stream, native_writer_active,
@@ -378,7 +379,7 @@ async def run_job(job_id: str, llm_settings: dict = None):
     watermark_output_mode = llm.get("watermark_output_mode", "no_watermark")
 
     settings = SettingsModel(
-        translation={"lang_in": lang_in, "lang_out": lang_out, "output": output_dir},
+        translation=with_numeric_fidelity_prompt({"lang_in": lang_in, "lang_out": lang_out, "output": output_dir}),
         pdf={"watermark_output_mode": watermark_output_mode},
         translate_engine_settings=translate_engine_settings
     )
@@ -750,7 +751,7 @@ async def agent_loop():
                             if glossary is not None:
                                 translation_config["glossaries"] = str(glossary)
                             settings = SettingsModel(
-                                translation=translation_config,
+                                translation=with_numeric_fidelity_prompt(translation_config),
                                 pdf={"watermark_output_mode": watermark_output_mode},
                                 translate_engine_settings=translate_engine_settings
                             )

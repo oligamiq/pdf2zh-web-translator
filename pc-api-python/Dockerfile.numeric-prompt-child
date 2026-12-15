@@ -1,0 +1,7 @@
+# Manual PDFTR production candidate: two Python file overlays only.
+# Reuse all immutable prior native Rust, CMap, fallback and recovery fixes.
+FROM ghcr.io/oligamiq/pdf2zh-web-translator/pc-api@sha256:e660ac05b699b8ba2da6fde1a38f821162a2f89ffbc89515483fbbedbb267165
+COPY main.py /app/main.py
+COPY numeric_translation_prompt.py /app/numeric_translation_prompt.py
+ENV GIT_SHA=1896cdb821f7839330f91914241004816f521d9d
+LABEL org.opencontainers.image.revision="1896cdb821f7839330f91914241004816f521d9d"
